@@ -40,11 +40,11 @@ from hyperliquid import HyperCore
 from markets import Markets
 from notify import Pushover, Telegram
 from state import Store
-from hype import HYPE_EVERY, HypeScan
+from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -135,6 +135,9 @@ async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
     last_log_ts = 0.0
     while not _stop.is_set():
         interval = rt.spread_poll_seconds
+        if hype is not None and hype.fast:
+            # HYPE is being quoted as fast as Kyber allows: KNTQ steps aside.
+            interval = max(interval, 30.0)
         # One quote feeds /only and the pinned message: the lap size is
         # the pin's when the pin is on, so the pin costs no extra requests.
         size = pin.size if pin is not None and pin.on else cfg.notional_usd
@@ -169,23 +172,6 @@ async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
         # Back off when a source is refusing us, recover as soon as it answers.
         delay = interval if fails == 0 else min(60.0, interval * (2 ** min(fails, 4)))
         rounds += 1
-        if hype is not None and fails == 0 and rounds % HYPE_EVERY == 0:
-            # Halfway to the next KNTQ quote, so the two never hit Kyber back to back.
-            if await _sleep(delay / 2):
-                break
-            delay /= 2
-            try:        # its own guard: a HYPE miss must not slow the KNTQ loop down
-                h = await hype.round(size)
-                if h is not None:
-                    if pin is not None:
-                        pin.kick()
-                    cur = round(h["pct"], 1)
-                    if cur != _snapshot.get("hype_logged"):
-                        _snapshot["hype_logged"] = cur
-                        log.info("hype spread %+.2f%% | buy %.3f | sell %.2f USDC",
-                                 h["pct"], h["buy_px"], h["out"])
-            except Exception as exc:  # noqa: BLE001
-                log.warning("HYPE round failed: %s", exc)
         if await _sleep(delay):
             break
 
@@ -253,18 +239,27 @@ async def run() -> int:
                 await store.save_settings()
             except Exception as exc:  # noqa: BLE001
                 log.error("Could not save the 1%% alert thresholds: %s", exc)
+        # 2026-11-24, once: HYPE push from 0.5%, reverse alert at -4% for everyone.
+        if not store.get("runtime").get("hype_05"):
+            store.update("hype", pct=0.5, off=False, at=None, rev_pct=4.0, rev_off=False, rev_at=None)
+            store.update("runtime", hype_05=True)
+            try:
+                await store.save_settings()
+            except Exception as exc:  # noqa: BLE001
+                log.error("Could not save the HYPE 0.5%% threshold: %s", exc)
         global _push
         _push = Pushover(cfg.pushover_app_token, http, store, cfg.pushover_priority)
         whales = WhaleWatch(store, tg, _push, http)
         hype = HypeScan(cfg, HyperCore(HYPERCORE_HYPE_USDC, http), markets, store, tg, push)
         pin = SpreadPin(cfg, store, tg, rt, snapshot, hype)
+        hype.on_quote = pin.kick
         commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
             f"Спред KNTQ і HYPE з HL в Elysium, пули виходу більше не скануються\n\n"
             f"<code>/only 1</code> — алерт по спреду KNTQ (пуш раз на годину)\n"
-            f"<code>/pushover USER_KEY</code> — підключити свій Pushover (кожен свій)\n"
+            f"<code>/pushover USER_KEY</code> — свій Pushover, краще в лс боту (кожен свій)\n"
             f"<code>/allow</code> у відповідь на повідомлення — дати доступ другу\n"
             f"<code>/myid</code> — показати свій ID\n"
             f"<code>/poll 5</code> — як часто перевіряти спред, секунд\n"
@@ -272,7 +267,10 @@ async def run() -> int:
             f"<code>/pin 5000</code> — закріплений спред, оновлюється сам "
             f"(<code>/pin off</code>)\n"
             f"<code>/hype</code> — спред HYPE з HL в Elysium "
-            f"(<code>/hype 1</code> — поріг пуша)\n"
+            f"(пуш від 0.5%, обернений від −4% усім; <code>/hype 0.5</code>, "
+            f"<code>/hype rev 4</code>, профіт на $7k з усіма комісіями)\n"
+            f"<code>/maxpull</code> — котирування HYPE максимально часто годину "
+            f"(само вмикається на спреді від 0.4%)\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
             f"${whales.min_usd:,.0f}",
             alert_buttons(None, cfg.notional_usd),
@@ -284,6 +282,7 @@ async def run() -> int:
             asyncio.create_task(commands.run(_stop)),
             asyncio.create_task(whales.run(_stop)),
             asyncio.create_task(pin.run(_stop)),
+            asyncio.create_task(hype.run(_stop)),
         ]
         await _stop.wait()
         for task in tasks:

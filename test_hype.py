@@ -76,10 +76,50 @@ async def main():
     # 5000$ buys 75.7553 HYPE (+0.07% fee = 5003.50), sold for 4942.92 on Elysium
     assert abs(s["pct"] - (-1.2107)) < 0.01, s
     assert mk.calls == [(KYBER_NATIVE, USDC_ELYSIUM, mk.calls[0][2])]          # one quote, HL -> Elysium only
-    assert not tg.sent and not pushes and h.pct == 1.0                         # 1% by default, not reached
+    assert not tg.sent and not pushes and h.pct == 0.5 and h.rev_pct == 4.0      # 0.5% / -4% by default
+    store.update("hype", pct=1.0)                                              # the steps below assume 1%
     text = "\n".join(h.lines())
     assert "HYPE спред · $5,000" in text and "-1.21%" in text and "Elysium →" not in text, text
     print(text)
+
+    # 7k lap by default, net after route back and gas
+    s7 = await h.round()
+    assert s7["size"] == 7000.0 and abs(s7["net"] - (s7["out"] * (1 - 0.00028) - 0.6 - s7["cost"])) < 1e-6
+
+    # fast mode: /maxpull, the pause shrinks on answers and doubles on refusals, never blank
+    import hype as H
+    assert not h.fast
+    await h.maxpull(None)
+    assert h.fast and "максимально часто" in tg.sent[-1]
+    tg.sent.clear()
+    calls = []
+    orig_wait = asyncio.wait_for
+
+    async def fake_wait(aw, timeout):
+        calls.append(round(timeout, 3))
+        aw.close()
+        if len(calls) >= 6:
+            stop.set()
+        raise asyncio.TimeoutError
+    stop = asyncio.Event()
+    H.asyncio.wait_for = fake_wait
+    seq = iter([4942.0, 4942.0, None, None, 4942.0, 4942.0, 4942.0])
+
+    async def qe(tin, tout, raw, soft=False):
+        v = next(seq, 4942.0)
+        return (int(v * 1e6), 4) if v else None
+    real_qe, mk.quote_elysium = mk.quote_elysium, qe
+    await h.run(stop)
+    H.asyncio.wait_for = orig_wait
+    mk.quote_elysium = real_qe
+    assert calls[0] < calls[1] - 0 or calls[0] == H.FAST_MIN_S, calls
+    assert calls[2] > calls[1] and calls[3] > calls[2] and calls[4] < calls[3], calls   # refusals double, answers shrink
+    assert min(calls) >= H.FAST_MIN_S and h.snap["sell_px"] > 0
+    await h.maxpull("off")
+    assert not h.fast
+    store.update("hype", at=None, pushed_ts=None, rev_at=None, rev_pushed_ts=None)   # the 7k probe above hit the reverse alert
+    pushes.clear(); tg.sent.clear()
+    mk.sell_usdc = 4942.923919
 
     # crossing 1% pushes once, then again only after another +0.5%
     mk.sell_usdc = 5060.0                                   # +1.13%
@@ -105,14 +145,14 @@ async def main():
     await h.round(5000.0)
     assert len(pushes) == 2 and len(tg.sent) == 4 and "без пуша" not in tg.sent[-1]
 
-    # a miss keeps the last reading and never alerts; an old reading gets an age mark
+    # a Kyber miss reuses Kyber's last price against the fresh book: no blank, no alert, no warning
     mk.sell_usdc = None
-    before = dict(h.snap)
-    assert await h.round(5000.0) is None and h.snap == before
+    before, sent0, p0 = dict(h.snap), len(tg.sent), len(pushes)
+    s2 = await h.round(5000.0)
+    assert s2 is not None and not s2["fresh"] and abs(s2["sell_px"] - before["sell_px"]) < 1e-9
+    assert len(tg.sent) == sent0 and len(pushes) == p0 and "Kyber" not in "\n".join(h.lines())
     core.ok = False
-    assert await h.round(5000.0) is None
-    h.snap["ts"] -= 200
-    assert "⏳" in "\n".join(h.lines())
+    assert await h.round(5000.0) is None                    # no HL book: nothing to price
     core.ok, mk.sell_usdc = True, 5060.0
 
     # /hype 2 moves the threshold, /hype off silences, /hype shows
@@ -127,6 +167,32 @@ async def main():
     assert not await h.command(None) and "Алерт: пуш від <b>1.00%</b>" in tg.sent[-1]
     assert HYPE_RE.match("/hype").group(1) is None and HYPE_RE.match("/hype@bot 1.5%").group(1) == "1.5"
     assert HYPE_RE.match("/hype off").group(1) == "off" and not HYPE_RE.match("/hyperliquid")
+    assert HYPE_RE.match("/hype rev 4").group(1) == "rev 4" and HYPE_RE.match("/hype rev off").group(1) == "rev off"
+
+    # reverse: HYPE 4%+ cheaper on Elysium -> push to everyone and a group message, hourly mute
+    p0, t0 = len(pushes), len(tg.sent)
+    mk.sell_usdc = 4800.0                                   # -4.07%
+    await h.round(5000.0)
+    assert len(pushes) == p0 + 1 and "обернений спред -4.07%" in pushes[-1], pushes
+    assert len(tg.sent) == t0 + 1 and "обернений спред -4.07%" in tg.sent[-1]
+    await h.round(5000.0)                                   # same level: quiet
+    assert len(pushes) == p0 + 1 and len(tg.sent) == t0 + 1
+    mk.sell_usdc = 4740.0                                   # -5.27%: deeper by 1%+, message, push muted
+    await h.round(5000.0)
+    assert len(pushes) == p0 + 1 and len(tg.sent) == t0 + 2 and "без пуша" in tg.sent[-1]
+    mk.sell_usdc = 4900.0                                   # -2.07% > -4 + 0.4: re-armed
+    await h.round(5000.0)
+    assert store.get("hype")["rev_at"] is None
+    store.get("hype")["rev_pushed_ts"] -= 3601
+    mk.sell_usdc = 4800.0
+    await h.round(5000.0)
+    assert len(pushes) == p0 + 2
+    assert await h.command("rev 6") and h.rev_pct == 6.0
+    assert await h.command("rev off") and h.rev_pct is None
+    mk.sell_usdc = 4000.0
+    await h.round(5000.0)
+    assert len(pushes) == p0 + 2
+    assert await h.command("rev 4") and h.rev_pct == 4.0
 
     # the pinned message carries the HYPE block under the KNTQ one
     class RT:

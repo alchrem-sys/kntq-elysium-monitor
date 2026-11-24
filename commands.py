@@ -14,7 +14,7 @@ import httpx
 
 from config import Config
 from markets import Markets
-from hype import HYPE_RE
+from hype import HYPE_RE, MAXPULL_RE
 from pin import PIN_RE
 from whales import WHALE_RE
 
@@ -178,6 +178,9 @@ class CommandServer:
                 await self.hype.command(None)        # reading the spread is open, like /status
             elif await gate():
                 changed = await self.hype.command(m.group(1))
+        elif (m := MAXPULL_RE.match(text)) and self.hype is not None:
+            if await gate():
+                await self.hype.maxpull(m.group(1))
         elif (m := WHALE_RE.match(text)) and self.whales is not None:
             if await gate():
                 changed = await self.whales.command(m.group(2))

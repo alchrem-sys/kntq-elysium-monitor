@@ -27,6 +27,7 @@ log = logging.getLogger("pin")
 PIN_RE = re.compile(r"^/pin(?:@\S+)?(?:\s+(off|on|[0-9]*\.?[0-9]+\s*[kK]?))?\s*$", re.I)
 DEFAULT_SIZE = 5000.0
 MIN_EDIT_S = 10.0
+FAST_EDIT_S = 4.0        # while HYPE is quoted fast; Telegram allows ~20 messages a minute in a group
 FORCE_EDIT_S = 60.0      # refresh the clock even if the numbers did not move
 FOMO_PCT = 0.05          # exit cost through fomo, measured ~0.04%
 KYBER_SWAP_URL = "https://kyberswap.com/swap/elysium/kntq-to-usdc"
@@ -75,7 +76,8 @@ class SpreadPin:
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
-            interval = max(MIN_EDIT_S, float(self.runtime.spread_poll_seconds))
+            fast = self.hype is not None and self.hype.fast
+            interval = FAST_EDIT_S if fast else max(MIN_EDIT_S, float(self.runtime.spread_poll_seconds))
             if self.on:
                 try:
                     await self._round()
@@ -96,7 +98,8 @@ class SpreadPin:
 
     async def _round(self) -> None:
         now = time.monotonic()
-        if now - self._last_edit < MIN_EDIT_S - 0.5:
+        min_edit = FAST_EDIT_S if (self.hype is not None and self.hype.fast) else MIN_EDIT_S
+        if now - self._last_edit < min_edit - 0.5:
             return  # Telegram caps edits per chat; the next kick catches up
         text = await self._render()
         body = text.split("\n<i>", 1)[0]   # ignore the clock when comparing
@@ -130,12 +133,11 @@ class SpreadPin:
         ]
         if spread < 0:
             lines.append(f"↩️ Elysium дешевший на {-spread:.2f}% — зворотний бік")
-        age = time.time() - ts
         stamp = datetime.fromtimestamp(ts, WARSAW).strftime("%H:%M:%S")
-        if age > STALE_S:
-            lines.append(f"⏳ котирування {age:.0f}с тому — Kyber пригальмовує, тримаю останнє")
         lines += hype
-        lines.append(f"<i>котирування {stamp} · поріг {go:.2f}%</i>")
+        hs = (self.hype.snap or {}).get("kyber_ts") if self.hype is not None else None
+        hstamp = f" · HYPE {datetime.fromtimestamp(hs, WARSAW).strftime('%H:%M:%S')}" if hs else ""
+        lines.append(f"<i>KNTQ {stamp}{hstamp} · поріг KNTQ {go:.2f}%</i>")
         return "\n".join(lines)
 
     def _buttons(self):
