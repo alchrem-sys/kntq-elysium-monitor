@@ -40,11 +40,12 @@ from hyperliquid import HyperCore
 from markets import Markets
 from notify import Pushover, Telegram
 from state import Store
+from dex import DexScan
 from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -252,8 +253,12 @@ async def run() -> int:
         whales = WhaleWatch(store, tg, _push, http)
         hype = HypeScan(cfg, HyperCore(HYPERCORE_HYPE_USDC, http), markets, store, tg, push)
         pin = SpreadPin(cfg, store, tg, rt, snapshot, hype)
+        dex = DexScan(cfg, markets, store, tg, push, snapshot,
+                      lambda: pin.size if pin.on else cfg.notional_usd, hype)
+        pin.dex = dex
         hype.on_quote = pin.kick
-        commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype)
+        dex.on_quote = pin.kick
+        commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
@@ -271,6 +276,8 @@ async def run() -> int:
             f"<code>/hype rev 4</code>, профіт на $7k з усіма комісіями)\n"
             f"<code>/maxpull</code> — котирування HYPE максимально часто годину "
             f"(само вмикається на спреді від 0.4%)\n"
+            f"<code>/dex</code> — спред KNTQ з HyperEVM ДЕКСу в Elysium "
+            f"(повідомлення в групу від 2%, <code>/dex 2</code>, <code>/dex off</code>)\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
             f"${whales.min_usd:,.0f}",
             alert_buttons(None, cfg.notional_usd),
@@ -283,6 +290,7 @@ async def run() -> int:
             asyncio.create_task(whales.run(_stop)),
             asyncio.create_task(pin.run(_stop)),
             asyncio.create_task(hype.run(_stop)),
+            asyncio.create_task(dex.run(_stop)),
         ]
         await _stop.wait()
         for task in tasks:

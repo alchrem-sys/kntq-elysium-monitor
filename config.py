@@ -16,6 +16,9 @@ load_dotenv()
 KNTQ_HYPEREVM = "0x000000000000780555bD0BCA3791f89f9542c2d6"
 KNTQ_ELYSIUM = "0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0"
 
+# Native Circle USDC on HyperEVM (Kyber prices it at $1, quote checked 2026-11-26).
+USDC_HYPEREVM = "0xb88339CB7199b77E23DB6E890353E22632Ba630f"
+
 # Canonical USDC on Elysium (Kinetiq docs + on-chain symbol()). Look-alike
 # USDC and WHYPE tokens exist on Elysium; do not substitute this.
 USDC_ELYSIUM = "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65"

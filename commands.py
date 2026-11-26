@@ -14,6 +14,7 @@ import httpx
 
 from config import Config
 from markets import Markets
+from dex import DEX_RE
 from hype import HYPE_RE, MAXPULL_RE
 from pin import PIN_RE
 from whales import WHALE_RE
@@ -49,8 +50,9 @@ class Runtime:
 class CommandServer:
     def __init__(self, cfg: Config, http: httpx.AsyncClient, markets: Markets,
                  store, runtime: Runtime, tg, snapshot, pushover=None, whales=None, pin=None,
-                 hype=None):
+                 hype=None, dex=None):
         self.hype = hype
+        self.dex = dex
         self.cfg = cfg
         self.http = http
         self.markets = markets
@@ -181,6 +183,11 @@ class CommandServer:
         elif (m := MAXPULL_RE.match(text)) and self.hype is not None:
             if await gate():
                 await self.hype.maxpull(m.group(1))
+        elif (m := DEX_RE.match(text)) and self.dex is not None:
+            if m.group(1) is None:
+                await self.dex.command(None)         # reading the spread is open, like /status
+            elif await gate():
+                changed = await self.dex.command(m.group(1))
         elif (m := WHALE_RE.match(text)) and self.whales is not None:
             if await gate():
                 changed = await self.whales.command(m.group(2))
@@ -330,7 +337,8 @@ class CommandServer:
             f"({age:.0f}с тому)\n"
             f"Купівля HL: {snap['buy_px']:.5f} · книга ${snap.get('depth', 0):,.0f}\n"
             f"Продаж Elysium: {snap['sell_used'] / snap['qty']:.5f} → {snap['sell_used']:,.2f} USDC\n"
-            f"Алерт: {f'від {only:.2f}%' if only else 'вимкнено'}"
+            + ("\n".join(self.dex.lines()) + "\n" if self.dex is not None else "")
+            + f"Алерт: {f'від {only:.2f}%' if only else 'вимкнено'}"
             + ("\n\n" + "\n".join(self.hype.lines()) if self.hype is not None else "")
         )
 

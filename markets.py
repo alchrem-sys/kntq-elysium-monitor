@@ -13,6 +13,7 @@ from config import Config
 log = logging.getLogger("markets")
 
 KYBER_BASE = "https://aggregator-api.kyberswap.com/elysium/api/v1"
+KYBER_HYPEREVM = "https://aggregator-api.kyberswap.com/hyperevm/api/v1"
 KYBER_HEADERS = {"x-client-id": "kntq-elysium-monitor"}
 # Every Kyber call in the service goes through one gate: at most one request
 # per KYBER_MIN_GAP_S, and after a 429 nobody calls Kyber until the cooldown
@@ -37,7 +38,8 @@ class Markets:
         self._kyber_cooldown = KYBER_COOLDOWN_S[0]
         self.kyber_429 = 0
 
-    async def _kyber_get(self, params: dict, soft: bool = False) -> httpx.Response | None:
+    async def _kyber_get(self, params: dict, soft: bool = False,
+                         base: str = KYBER_BASE) -> httpx.Response | None:
         """Rate-gated Kyber GET. None while cooling down after a 429.
 
         `soft` marks a secondary quote (HYPE): its 429 costs one short pause and
@@ -50,7 +52,7 @@ class Markets:
                 await asyncio.sleep(self._kyber_next - now)
             self._kyber_next = time.monotonic() + KYBER_MIN_GAP_S
             self.kyber_requests += 1
-            r = await self.http.get(f"{KYBER_BASE}/routes", params=params, headers=KYBER_HEADERS)
+            r = await self.http.get(f"{base}/routes", params=params, headers=KYBER_HEADERS)
             if r.status_code == 429 and soft:
                 self.kyber_429 += 1
                 self._kyber_cool_until = time.monotonic() + KYBER_COOLDOWN_S[0]
@@ -68,13 +70,14 @@ class Markets:
     # ---------- Elysium sell side ----------
 
     async def quote_elysium(self, token_in: str, token_out: str,
-                            raw_amount: str, soft: bool = False) -> tuple[int, int] | None:
+                            raw_amount: str, soft: bool = False,
+                            base: str = KYBER_BASE) -> tuple[int, int] | None:
         """Raw Kyber quote on Elysium. Returns (amount_out_raw, hops)."""
         params = {"tokenIn": token_in, "tokenOut": token_out,
                   "amountIn": raw_amount, "gasInclude": "true"}
         for attempt in range(1 if soft else 3):
             try:
-                r = await self._kyber_get(params, soft)
+                r = await self._kyber_get(params, soft, base)
                 if r is None:
                     return None  # cooling down after a 429
                 if r.is_success:
@@ -87,3 +90,8 @@ class Markets:
                 log.warning("Kyber transport error (%s), attempt %d", exc, attempt + 1)
             await _backoff(attempt)
         return None
+
+    async def quote_hyperevm(self, token_in: str, token_out: str,
+                             raw_amount: str) -> tuple[int, int] | None:
+        """Kyber quote on HyperEVM, through the same rate gate; a 429 here is soft."""
+        return await self.quote_elysium(token_in, token_out, raw_amount, soft=True, base=KYBER_HYPEREVM)
