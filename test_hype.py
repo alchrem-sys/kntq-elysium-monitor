@@ -88,9 +88,11 @@ async def main():
 
     # fast mode: /maxpull, the pause shrinks on answers and doubles on refusals, never blank
     import hype as H
+    assert h.always and h.fast                          # max pull is the default
+    await h.maxpull("off")
     assert not h.fast
     await h.maxpull(None)
-    assert h.fast and "максимально часто" in tg.sent[-1]
+    assert h.always and h.fast and "Максимальний пул увімкнено" in tg.sent[-1]
     tg.sent.clear()
     calls = []
     orig_wait = asyncio.wait_for

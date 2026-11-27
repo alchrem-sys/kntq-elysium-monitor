@@ -3,10 +3,11 @@
 
 HYPE is Elysium's native coin, so KyberSwap takes the native placeholder.
 
-The scan runs in its own loop. Normally it quotes every NORMAL_S seconds.
-For an hour after the spread touches FAST_TRIGGER_PCT, or after /maxpull, it
-quotes as fast as Kyber lets it: the pause shrinks after every answered
-quote and doubles after a refusal. When Kyber refuses, the last Kyber price
+The scan runs in its own loop. By default (max pull, the hype record's "max"
+flag, on unless /maxpull off) it quotes as fast as Kyber lets it: the pause
+shrinks after every answered quote and doubles after a refusal. With max pull
+off it quotes every NORMAL_S seconds, and goes fast for an hour after the
+spread touches FAST_TRIGGER_PCT. When Kyber refuses, the last Kyber price
 is kept and priced against a fresh HyperCore book, so the numbers never go
 blank; alerts only fire on a fresh Kyber quote.
 
@@ -90,8 +91,13 @@ class HypeScan:
         return float(rec.get("rev_pct") or REV_DEFAULT_PCT)
 
     @property
+    def always(self) -> bool:
+        """Max pull: quote KNTQ and HYPE as fast as Kyber allows, all the time (default on)."""
+        return self.store.get("hype").get("max", True) is not False
+
+    @property
     def fast(self) -> bool:
-        return time.time() < self.fast_until
+        return self.always or time.time() < self.fast_until
 
     def go_fast(self, reason: str) -> None:
         if not self.fast:
@@ -233,7 +239,9 @@ class HypeScan:
                f"{mark} <b>{spread:+.2f}%</b>  →  чистими <b>{s['net']:+,.2f}$</b>",
                f"Купівля HL: {s['buy_px']:.3f} (з комісією) → {s['qty']:,.2f} HYPE",
                f"Продаж Elysium: {s['sell_px']:.3f} → {s['out']:,.2f} USDC"]
-        if self.fast:
+        if self.always:
+            out.append("⚡ максимальний пул: KNTQ і HYPE котирую так часто, як дає Kyber")
+        elif self.fast:
             left = (self.fast_until - time.time()) / 60
             out.append(f"⚡ часті котирування ще {left:.0f} хв ({self.fast_reason})")
         return out
@@ -249,7 +257,8 @@ class HypeScan:
             await out.send("\n".join(self.lines()) + f"\n\nАлерт: {state}\nОбернений: {rstate}\n"
                            "<code>/hype 0.5</code> — поріг · <code>/hype off</code>\n"
                            "<code>/hype rev 4</code> — обернений · <code>/hype rev off</code>\n"
-                           "<code>/maxpull</code> — котирування максимально часто годину", buttons())
+                           "<code>/maxpull</code> · <code>/maxpull off</code> — максимальний пул завжди / звичайний темп",
+                           buttons())
             return False
         words = arg.lower().split()
         if words[0] == "rev":
@@ -285,11 +294,15 @@ class HypeScan:
 
     async def maxpull(self, arg: str | None) -> None:
         if arg and arg.lower() == "off":
+            self.store.update("hype", max=False)
             self.fast_until = 0.0
-            await self.tg.send("⏹ Часті котирування HYPE вимкнено, звичайний темп "
-                               f"(раз на {NORMAL_S:.0f} с).")
+            await self.tg.send("⏹ Максимальний пул вимкнено: KNTQ у звичайному темпі, HYPE раз на "
+                               f"{NORMAL_S:.0f} с (на годину пришвидшується, коли спред HYPE торкнеться "
+                               f"{FAST_TRIGGER_PCT:g}%). <code>/maxpull</code> — увімкнути назад.")
             return
-        self.go_fast("/maxpull")
-        await self.tg.send("⚡ <b>HYPE: котирування максимально часто наступну годину.</b>\n"
-                           f"Пауза від {FAST_MIN_S:g} с; коли Kyber відмовляє, беру його останню ціну "
-                           f"і пробую знову. <code>/maxpull off</code> — вимкнути.")
+        self.store.update("hype", max=True)
+        self._pause = FAST_MIN_S
+        await self.tg.send("⚡ <b>Максимальний пул увімкнено, і він не вимикається сам.</b>\n"
+                           f"KNTQ і HYPE котирую так часто, як дає Kyber: пауза від {FAST_MIN_S:g} с, "
+                           "після відмови подвоюється і знову скорочується. Коли Kyber відмовляє, беру його "
+                           "останню ціну зі свіжим стаканом HL. <code>/maxpull off</code> — звичайний темп.")

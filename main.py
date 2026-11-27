@@ -45,7 +45,7 @@ from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -123,6 +123,10 @@ async def check_only(cfg: Config, store: Store, tg: Telegram, spread: float,
         log.info("ONLY re-armed at %+.2f%%", spread)
 
 
+KNTQ_MAX_MIN_S = 1.3     # max pull: never ask Kyber for KNTQ faster than this
+KNTQ_MAX_MAX_S = 20.0    # ceiling of the back-off while Kyber refuses
+
+
 async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
                       store: Store, tg: Telegram, pin=None, hype=None) -> None:
     """Fast loop: spread only, every few seconds.
@@ -134,10 +138,12 @@ async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
     fails = rounds = 0
     last_logged: float | None = None
     last_log_ts = 0.0
+    pause = KNTQ_MAX_MIN_S
     while not _stop.is_set():
         interval = rt.spread_poll_seconds
-        if hype is not None and hype.fast:
-            # HYPE is being quoted as fast as Kyber allows: KNTQ steps aside.
+        maxpull = hype is not None and hype.always
+        if hype is not None and hype.fast and not maxpull:
+            # HYPE is being quoted fast for an hour: KNTQ steps aside.
             interval = max(interval, 30.0)
         # One quote feeds /only and the pinned message: the lap size is
         # the pin's when the pin is on, so the pin costs no extra requests.
@@ -146,8 +152,9 @@ async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
             fill = await core.buy_fill(size, cfg.taker_fee_pct)
             q = None
             if fill is not None and fill.filled:
+                # in max pull a refusal is soft: one short pause, no growing cooldown for HYPE
                 q = await markets.quote_elysium(KNTQ_ELYSIUM, USDC_ELYSIUM,
-                                                str(int(fill.qty * 1e18)))
+                                                str(int(fill.qty * 1e18)), soft=maxpull)
             if q is None:
                 fails += 1
             else:
@@ -171,7 +178,12 @@ async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
             fails += 1
             log.warning("Fast spread round failed: %s", exc)
         # Back off when a source is refusing us, recover as soon as it answers.
-        delay = interval if fails == 0 else min(60.0, interval * (2 ** min(fails, 4)))
+        if maxpull:
+            # as fast as Kyber tolerates: shrink the pause on answers, double it on refusals
+            pause = max(KNTQ_MAX_MIN_S, pause * 0.85) if fails == 0 else min(KNTQ_MAX_MAX_S, pause * 2)
+            delay = pause
+        else:
+            delay = interval if fails == 0 else min(60.0, interval * (2 ** min(fails, 4)))
         rounds += 1
         if await _sleep(delay):
             break
@@ -274,8 +286,8 @@ async def run() -> int:
             f"<code>/hype</code> — спред HYPE з HL в Elysium "
             f"(пуш від 0.5%, обернений від −4% усім; <code>/hype 0.5</code>, "
             f"<code>/hype rev 4</code>, профіт на $7k з усіма комісіями)\n"
-            f"<code>/maxpull</code> — котирування HYPE максимально часто годину "
-            f"(само вмикається на спреді від 0.4%)\n"
+            f"<code>/maxpull</code> · <code>/maxpull off</code> — KNTQ і HYPE максимально часто завжди "
+            f"(увімкнено) / звичайний темп\n"
             f"<code>/dex</code> — спред KNTQ з HyperEVM ДЕКСу в Elysium "
             f"(повідомлення в групу від 2%, <code>/dex 2</code>, <code>/dex off</code>)\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
