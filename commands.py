@@ -14,6 +14,7 @@ import httpx
 
 from config import Config
 from markets import Markets
+from base import BASE_RE, PINBASE_RE
 from dex import DEX_RE
 from hype import HYPE_RE, MAXPULL_RE
 from pin import PIN_RE
@@ -50,9 +51,10 @@ class Runtime:
 class CommandServer:
     def __init__(self, cfg: Config, http: httpx.AsyncClient, markets: Markets,
                  store, runtime: Runtime, tg, snapshot, pushover=None, whales=None, pin=None,
-                 hype=None, dex=None):
+                 hype=None, dex=None, base=None):
         self.hype = hype
         self.dex = dex
+        self.base = base
         self.cfg = cfg
         self.http = http
         self.markets = markets
@@ -188,6 +190,14 @@ class CommandServer:
                 await self.dex.command(None)         # reading the spread is open, like /status
             elif await gate():
                 changed = await self.dex.command(m.group(1))
+        elif (m := PINBASE_RE.match(text)) and self.base is not None:
+            if await gate():
+                changed = await self.base.pin_command(m.group(1))
+        elif (m := BASE_RE.match(text)) and self.base is not None:
+            if m.group(1) is None:
+                await self.base.command(None, uid, name)
+            elif await gate():
+                changed = await self.base.command(m.group(1), uid, name)
         elif (m := WHALE_RE.match(text)) and self.whales is not None:
             if await gate():
                 changed = await self.whales.command(m.group(2))
