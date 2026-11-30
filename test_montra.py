@@ -62,12 +62,28 @@ async def main():
     assert s.best()[0] == "dm"
     print("dm %+.2f%%  md %+.2f%%" % (dm["pct"], md["pct"]))
 
-    # push: subscribe at 5% -> fires (dm ~ +6.84%), then no repeat within escalation
-    await s.command("5", "1", "Льоша")
+    # group alert: default 20% -> nothing at +6.7%; threshold 5% -> TG + Pushover to all once
     await s.round()
-    assert len(push.sent) == 1 and "ДЕКС → MEXC" in push.sent[0][0] and push.sent[0][1]["only"] == "1", push.sent
+    assert not push.sent
+    await s.command("5")
+    await s.round()
+    assert len(push.sent) == 1 and "ДЕКС → MEXC" in push.sent[0][0] and "only" not in push.sent[0][1], push.sent
+    assert any("🚨" in m for m in tg.msgs)
     await s.round()
     assert len(push.sent) == 1
+    # MEXC status: first read silent, then a change goes to TG + push
+    s.key, s.secret = "k", "x"
+    cfg = [{"coin": "MONTRA", "networkList": [{"netWork": "ELYSIUM", "depositEnable": False, "withdrawEnable": True}]}]
+    async def conf():
+        return cfg
+    s._config = conf
+    await s.check_status()
+    assert len(push.sent) == 1 and "деп ⛔️" in s.status_line(), s.status_line()
+    cfg[0]["networkList"][0]["depositEnable"] = True
+    await s.check_status()
+    assert len(push.sent) == 2 and "депозит" in push.sent[1][0] and any("ВІДКРИЛИ" in m for m in tg.msgs), push.sent
+    await s.command("off")
+    assert s.threshold is None
     # thin book on one side still renders
     async def thin():
         return {"bids": [["0.03", "10"]], "asks": BOOK["asks"]}

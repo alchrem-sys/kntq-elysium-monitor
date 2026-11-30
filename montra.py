@@ -8,18 +8,27 @@ Both directions for the same dollar size:
 
 Deposit/withdrawal fees and gas do not scale with size and are not included.
 
-/pinmontra 500  separate pinned message for a $500 lap
-/montra 3       push to whoever sent it (their own /pushover key) when either direction is >= 3%
-/montra off     stop those pushes; /montra shows the spread and who is subscribed
+Alert: when either direction reaches the threshold (default 20%) the group gets a
+message with buttons and everyone with a /pushover key gets a push; again on every
+further +5%, at most once per 10 min, re-armed once it falls 2% below the threshold.
 
-The scan runs only while the pin is on or somebody is subscribed.
+MEXC deposit/withdrawal status for MONTRA comes from /api/v3/capital/config/getall,
+which needs a key (MEXC_API_KEY / MEXC_API_SECRET, read-only is enough). A change of
+either flag on any network goes to the group and to Pushover.
+
+/pinmontra 500  separate pinned message for a $500 lap (/pinmontra off)
+/montra 20      alert threshold in %; /montra off disables; /montra shows the state
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
+import os
 import re
 import time
+from urllib.parse import urlencode
 
 import httpx
 
@@ -33,6 +42,9 @@ PINMONTRA_RE = re.compile(r"^/pinmontra(?:@\S+)?(?:\s+(off|on|[0-9]*\.?[0-9]+\s*
 MONTRA_ELYSIUM = "0x063f7cc5339f92a5fd7baf3d22233044fda1f327"   # symbol() MONTRA, 18 decimals
 USDC_ELYSIUM = "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65"
 MEXC_DEPTH = "https://api.mexc.com/api/v3/depth"
+MEXC_CONFIG = "https://api.mexc.com/api/v3/capital/config/getall"
+MEXC_COIN = "MONTRA"
+STATUS_S = 60.0
 MEXC_SYMBOL = "MONTRAUSDT"
 MEXC_URL = "https://www.mexc.com/exchange/MONTRA_USDT"
 KYBER_BUY_URL = f"https://kyberswap.com/swap/elysium?inputCurrency={USDC_ELYSIUM}&outputCurrency={MONTRA_ELYSIUM}"
@@ -40,12 +52,14 @@ KYBER_SELL_URL = f"https://kyberswap.com/swap/elysium?inputCurrency={MONTRA_ELYS
 MEXC_TAKER_PCT = 0.05
 DEFAULT_SIZE = 500.0
 POLL_S = 4.0
+ALERT_ONLY_POLL_S = 10.0   # no pin: alert-only pace, leaves Kyber room for KNTQ/HYPE
 MAX_PAUSE_S = 30.0
 EDIT_S = 15.0
 FORCE_EDIT_S = 60.0
 STALE_S = 60.0
-ESCALATION_PCT = 0.5
-CLEAR_MARGIN_PCT = 0.3
+DEFAULT_ALERT_PCT = 20.0
+ESCALATION_PCT = 5.0
+CLEAR_MARGIN_PCT = 2.0
 PUSH_GAP_S = 600.0
 DIRS = {"dm": "ДЕКС → MEXC", "md": "MEXC → ДЕКС"}
 
@@ -81,6 +95,13 @@ class MontraScan:
         self._pause = POLL_S
         self._last_text = ""
         self._last_edit = 0.0
+        self.key = os.environ.get("MEXC_API_KEY", "").strip()
+        self.secret = os.environ.get("MEXC_API_SECRET", "").strip()
+        self.nets: dict | None = None      # network -> {"dep": bool, "wd": bool}
+        self.nets_err = ""
+        self._status_at = 0.0
+        self._alert_at: float | None = None
+        self._alert_ts = 0.0
 
     @property
     def rec(self) -> dict:
@@ -91,21 +112,30 @@ class MontraScan:
         return float(self.rec.get("size") or DEFAULT_SIZE)
 
     @property
-    def subs(self) -> dict:
-        return dict(self.rec.get("subs") or {})
+    def threshold(self) -> float | None:
+        """Alert threshold in %, None when alerts are off."""
+        if self.rec.get("alert_off"):
+            return None
+        return float(self.rec.get("alert") or DEFAULT_ALERT_PCT)
 
     @property
     def active(self) -> bool:
-        return bool(self.rec.get("on")) or bool(self.subs)
+        return bool(self.rec.get("on")) or self.threshold is not None
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             wait = POLL_S
+            if self.key and time.monotonic() - self._status_at >= STATUS_S:
+                self._status_at = time.monotonic()
+                try:
+                    await self.check_status()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("montra status failed: %s", exc)
             if self.active:
                 try:
                     s = await self.round()
                     self._pause = max(POLL_S, self._pause * 0.85) if s else min(MAX_PAUSE_S, self._pause * 2)
-                    wait = self._pause
+                    wait = self._pause if self.rec.get("on") else max(self._pause, ALERT_ONLY_POLL_S)
                     if self.rec.get("on"):
                         await self._maybe_publish()
                 except Exception as exc:  # noqa: BLE001 - a bad round must not kill the loop
@@ -127,6 +157,65 @@ class MontraScan:
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("MEXC depth error: %s", exc)
         return None
+
+    async def _config(self) -> list | None:
+        q = urlencode({"recvWindow": 10000, "timestamp": int(time.time() * 1000)})
+        sig = hmac.new(self.secret.encode(), q.encode(), hashlib.sha256).hexdigest()
+        r = await self.http.get(f"{MEXC_CONFIG}?{q}&signature={sig}", timeout=15,
+                                headers={"X-MEXC-APIKEY": self.key, "Content-Type": "application/json"})
+        if not r.is_success:
+            self.nets_err = f"MEXC {r.status_code}: {r.text[:80]}"
+            log.warning("MEXC config %s: %s", r.status_code, r.text[:160])
+            return None
+        self.nets_err = ""
+        return r.json()
+
+    async def check_status(self) -> None:
+        coins = await self._config()
+        if coins is None:
+            return
+        coin = next((c for c in coins if str(c.get("coin", "")).upper() == MEXC_COIN), None)
+        if coin is None:
+            self.nets_err = "MONTRA нема в списку монет MEXC"
+            return
+        nets = {}
+        for n in coin.get("networkList") or []:
+            name = n.get("netWork") or n.get("network") or n.get("name") or "?"
+            nets[name] = {"dep": bool(n.get("depositEnable")), "wd": bool(n.get("withdrawEnable"))}
+        old = self.nets if self.nets is not None else self.rec.get("nets")
+        self.nets = nets
+        if old is None:
+            self.store.update("montra", nets=nets)
+            log.info("montra MEXC status first read: %s", nets)
+            return
+        changes = []
+        for name, now in nets.items():
+            was = old.get(name) or {}
+            for k, label in (("dep", "депозит"), ("wd", "вивід")):
+                if was.get(k) is not None and was.get(k) != now[k]:
+                    changes.append(f"{'✅' if now[k] else '⛔️'} {label} MONTRA ({name}) "
+                                   f"{'ВІДКРИЛИ' if now[k] else 'ЗАКРИЛИ'}")
+        if changes or nets != old:
+            self.store.update("montra", nets=nets)
+            await self.store.save_settings()
+        if changes:
+            body = "\n".join(changes)
+            log.info("montra MEXC status change: %s", body)
+            await self.tg.send(f"🟣 <b>MEXC MONTRA</b>\n{body}", self._buttons()["inline_keyboard"])
+            if self.push is not None:
+                await self.push.send("MEXC MONTRA: " + changes[0].split(" ", 1)[1],
+                                     body, url=MEXC_URL, url_title="MEXC MONTRA/USDT")
+
+    def status_line(self) -> str:
+        if not self.key:
+            return "Депи MEXC: нема ключа (MEXC_API_KEY / MEXC_API_SECRET)"
+        if self.nets is None:
+            return f"Депи MEXC: {self.nets_err or 'перевіряю'}"
+        if not self.nets:
+            return "Депи MEXC: мереж нема"
+        parts = [f"{name}: деп {'✅' if v['dep'] else '⛔️'} вивід {'✅' if v['wd'] else '⛔️'}"
+                 for name, v in self.nets.items()]
+        return "Депи MEXC · " + " · ".join(parts) + (f" ({self.nets_err})" if self.nets_err else "")
 
     async def round(self) -> dict | None:
         size, fee = self.size, MEXC_TAKER_PCT / 100.0
@@ -169,30 +258,28 @@ class MontraScan:
         return max(cands, key=lambda kv: kv[1]["pct"]) if cands else None
 
     async def _alerts(self, s: dict) -> None:
-        b = self.best(s)
-        if not b:
+        b, thr = self.best(s), self.threshold
+        if not b or thr is None:
             return
         k, d = b
-        subs, changed, now = self.subs, False, time.time()
-        for uid, sub in subs.items():
-            pct, at = float(sub["pct"]), sub.get("at")
-            if d["pct"] >= pct and (at is None or d["pct"] >= at + ESCALATION_PCT):
-                sub["at"] = round(d["pct"], 3)
-                changed = True
-                if now - float(sub.get("pushed") or 0) < PUSH_GAP_S or self.push is None:
-                    continue
-                sub["pushed"] = now
+        now = time.time()
+        if d["pct"] >= thr and (self._alert_at is None or d["pct"] >= self._alert_at + ESCALATION_PCT):
+            if now - self._alert_ts < PUSH_GAP_S and self._alert_at is not None:
+                return
+            self._alert_at, self._alert_ts = d["pct"], now
+            text = (f"🚨 <b>MONTRA {DIRS[k]} {d['pct']:+.2f}%</b>\n"
+                    f"${s['size']:,.0f}: купівля {d['buy']:.5f} → продаж {d['sell']:.5f}, "
+                    f"≈ ${d['out'] - s['size']:+,.2f} до комісій депу/виводу\n{self.status_line()}")
+            await self.tg.send(text, self._buttons()["inline_keyboard"])
+            if self.push is not None:
                 url, title = (KYBER_BUY_URL, "Kyber купити") if k == "dm" else (MEXC_URL, "MEXC купити")
                 await self.push.send(f"MONTRA {DIRS[k]} {d['pct']:+.2f}%",
-                                     f"${s['size']:,.0f}: купівля {d['buy']:.5f} → продаж {d['sell']:.5f}, "
-                                     f"≈ ${d['out'] - s['size']:+,.2f} до комісій депу/виводу",
-                                     url=url, url_title=title, only=uid)
-                log.info("montra push to %s at %+.2f%% (%s)", uid, d["pct"], k)
-            elif at is not None and d["pct"] < pct - CLEAR_MARGIN_PCT:
-                sub["at"] = None
-                changed = True
-        if changed:
-            self.store.update("montra", subs=subs)
+                                     f"${s['size']:,.0f}: {d['buy']:.5f} → {d['sell']:.5f}, "
+                                     f"≈ ${d['out'] - s['size']:+,.2f}. {self.status_line()}",
+                                     url=url, url_title=title)
+            log.info("montra alert %+.2f%% (%s)", d["pct"], k)
+        elif self._alert_at is not None and d["pct"] < thr - CLEAR_MARGIN_PCT:
+            self._alert_at = None
 
     def render(self) -> str:
         s = self.snap
@@ -215,8 +302,9 @@ class MontraScan:
             age = time.time() - s["ts"]
             if age > STALE_S:
                 lines.append(f"⚠️ котирування {age:.0f} с тому")
-        n = len(self.subs)
-        lines.append(f"🕐 {_now_local()}" + (f" · пуш від порогу: {n}" if n else ""))
+        lines.append(self.status_line())
+        thr = self.threshold
+        lines.append(f"🕐 {_now_local()} · " + (f"алерт від {thr:g}%" if thr is not None else "алерт вимкнено"))
         return "\n".join(lines)
 
     def _buttons(self) -> dict:
@@ -287,34 +375,27 @@ class MontraScan:
         await self._maybe_publish(force=True)
         return True
 
-    async def command(self, arg: str | None, uid: str, name: str) -> bool:
+    async def command(self, arg: str | None, uid: str = "", name: str = "") -> bool:
         if arg is None:
-            n, mine, b = len(self.subs), self.subs.get(uid), self.best()
+            b, thr = self.best(), self.threshold
             head = (f"🟣 MONTRA (${self.size:,.0f}): краще {DIRS[b[0]]} <b>{b[1]['pct']:+.2f}%</b>" if b
-                    else "🟣 MONTRA: котирування ще нема"
-                    + ("" if self.active else " (скан вимкнено: /pinmontra 500 або /montra 3)"))
-            await self.tg.send(f"{head}\n"
-                               + (f"{name}, тобі пуш від <b>{mine['pct']:g}%</b>\n" if mine else "")
-                               + f"Підписано на пуш: {n}\n"
-                               "<code>/montra 3</code> — мені пуш від 3% · <code>/montra off</code> — вимкнути · "
+                    else "🟣 MONTRA: котирування ще нема")
+            await self.tg.send(f"{head}\n{self.status_line()}\n"
+                               + (f"Алерт у групу і Pushover від <b>{thr:g}%</b>\n" if thr is not None
+                                  else "Алерт вимкнено\n")
+                               + "<code>/montra 20</code> — поріг алерту · <code>/montra off</code> — вимкнути · "
                                "<code>/pinmontra 500</code> — окремий закріп")
             return False
-        subs = self.subs
         if arg.lower() == "off":
-            subs.pop(uid, None)
-            self.store.update("montra", subs=subs)
-            await self.tg.send(f"🔕 {name}, пуші по спреду MONTRA вимкнено.")
+            self.store.update("montra", alert_off=True)
+            await self.tg.send("🔕 Алерт по спреду MONTRA вимкнено (статус депів MEXC і далі пишу).")
             return True
         pct = float(arg)
-        if not 0.1 <= pct <= 50:
-            await self.tg.send("Поріг від 0.1% до 50%.")
+        if not 0.1 <= pct <= 500:
+            await self.tg.send("Поріг від 0.1% до 500%.")
             return False
-        subs[uid] = {"pct": pct, "at": None, "pushed": 0}
-        self.store.update("montra", subs=subs)
-        has_key = self.push is not None and uid in self.push.users()
-        await self.tg.send(f"🟣 {name}, пуш прийде тобі, коли спред MONTRA ДЕКС ⇄ MEXC в будь-який бік буде від "
-                           f"<b>{pct:g}%</b> (на ${self.size:,.0f}, далі на кожні +{ESCALATION_PCT:g}%, "
-                           "не частіше раз на 10 хв)."
-                           + ("" if has_key else "\n⚠️ У тебе не задано Pushover: напиши боту в лс "
-                                                 "<code>/pushover USER_KEY</code>, інакше пуш не дійде."))
+        self.store.update("montra", alert=pct, alert_off=False)
+        self._alert_at = None
+        await self.tg.send(f"🟣 Алерт MONTRA ДЕКС ⇄ MEXC від <b>{pct:g}%</b> в будь-який бік: повідомлення сюди і "
+                           f"Pushover усім (далі на кожні +{ESCALATION_PCT:g}%, не частіше раз на 10 хв).")
         return True

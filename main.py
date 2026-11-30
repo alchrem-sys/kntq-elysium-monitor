@@ -48,7 +48,7 @@ from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.13.0"
+VERSION = "1.13.1"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -301,7 +301,7 @@ async def run() -> int:
             f"<code>/pinbase 3000</code> — окремий закріп: KNTQ з Base ДЕКСу на HL · "
             f"<code>/base 1</code> — пуш тобі від 1% (кожен свій)\n"
             f"<code>/pinmontra 500</code> — окремий закріп: MONTRA Elysium ДЕКС ⇄ MEXC · "
-            f"<code>/montra 3</code> — пуш тобі від 3%\n"
+            f"<code>/montra 20</code> — алерт у групу і Pushover від 20% (+ статус депів MEXC)\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
             f"${whales.min_usd:,.0f}",
             alert_buttons(None, cfg.notional_usd),
