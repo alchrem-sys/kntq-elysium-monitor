@@ -41,13 +41,14 @@ from markets import Markets
 from notify import Pushover, Telegram
 from state import Store
 from base import BaseScan
+from montra import MontraScan
 from bridgewatch import BridgeWatch
 from dex import DexScan
 from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -274,8 +275,9 @@ async def run() -> int:
         dex.on_quote = pin.kick
         base = BaseScan(cfg, markets, core, store, tg, _push)
         bridge = BridgeWatch(store, tg, http, push)
+        montra = MontraScan(cfg, markets, http, store, tg, _push)
         commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex, base,
-                                 bridge)
+                                 bridge, montra)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
@@ -298,6 +300,8 @@ async def run() -> int:
             f"<code>/bridge</code> — скільки зараз іде вивід Елізіум → HyperEVM (пишу сюди, коли змінять)\n"
             f"<code>/pinbase 3000</code> — окремий закріп: KNTQ з Base ДЕКСу на HL · "
             f"<code>/base 1</code> — пуш тобі від 1% (кожен свій)\n"
+            f"<code>/pinmontra 500</code> — окремий закріп: MONTRA Elysium ДЕКС ⇄ MEXC · "
+            f"<code>/montra 3</code> — пуш тобі від 3%\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
             f"${whales.min_usd:,.0f}",
             alert_buttons(None, cfg.notional_usd),
@@ -313,6 +317,7 @@ async def run() -> int:
             asyncio.create_task(dex.run(_stop)),
             asyncio.create_task(base.run(_stop)),
             asyncio.create_task(bridge.run(_stop)),
+            asyncio.create_task(montra.run(_stop)),
         ]
         await _stop.wait()
         for task in tasks:
