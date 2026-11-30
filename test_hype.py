@@ -67,7 +67,10 @@ def make():
 
     async def push(title, message, priority=None, url=None, url_title=None):
         pushes.append(title)
-    return HypeScan(Cfg(), core, mk, store, tg, push), core, mk, store, tg, pushes
+    from confirm import Confirm
+    h = HypeScan(Cfg(), core, mk, store, tg, push)
+    h._conf = Confirm(1)  # these tests check the alert logic one quote at a time; the 3-quote gate has test_confirm.py
+    return h, core, mk, store, tg, pushes
 
 
 async def main():

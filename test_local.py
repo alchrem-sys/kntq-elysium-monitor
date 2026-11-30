@@ -23,6 +23,8 @@ import config  # noqa: E402
 from commands import CommandServer, Runtime  # noqa: E402
 from hyperliquid import HyperCore  # noqa: E402
 import main as M  # noqa: E402
+from confirm import Confirm  # noqa: E402
+M._only_conf = Confirm(1)  # these tests check the alert logic one quote at a time; the 3-quote gate has test_confirm.py
 from main import snapshot  # noqa: E402
 from notify import Pushover  # noqa: E402
 from markets import Markets  # noqa: E402

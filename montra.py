@@ -32,6 +32,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from confirm import Confirm
 from pin import _now_local
 
 log = logging.getLogger("montra")
@@ -101,6 +102,7 @@ class MontraScan:
         self.nets_err = ""
         self._status_at = 0.0
         self._alert_at: float | None = None
+        self._conf = {k: Confirm() for k in DIRS}
         self._alert_ts = 0.0
 
     @property
@@ -258,15 +260,25 @@ class MontraScan:
         return max(cands, key=lambda kv: kv[1]["pct"]) if cands else None
 
     async def _alerts(self, s: dict) -> None:
+        for kk in DIRS:
+            if "pct" in s.get(kk, {}):
+                self._conf[kk].add(s[kk]["pct"])
+            else:
+                self._conf[kk].reset()
         b, thr = self.best(s), self.threshold
         if not b or thr is None:
             return
-        k, d = b
+        # a direction counts only if it held the level 3 quotes in a row
+        held = {kk: c.low() for kk, c in self._conf.items() if c.low() is not None and "pct" in s.get(kk, {})}
+        if not held:
+            return
+        k = max(held, key=held.get)
+        d, hp = s[k], held[k]
         now = time.time()
-        if d["pct"] >= thr and (self._alert_at is None or d["pct"] >= self._alert_at + ESCALATION_PCT):
+        if hp >= thr and (self._alert_at is None or hp >= self._alert_at + ESCALATION_PCT):
             if now - self._alert_ts < PUSH_GAP_S and self._alert_at is not None:
                 return
-            self._alert_at, self._alert_ts = d["pct"], now
+            self._alert_at, self._alert_ts = hp, now
             text = (f"🚨 <b>MONTRA {DIRS[k]} {d['pct']:+.2f}%</b>\n"
                     f"${s['size']:,.0f}: купівля {d['buy']:.5f} → продаж {d['sell']:.5f}, "
                     f"≈ ${d['out'] - s['size']:+,.2f} до комісій депу/виводу\n{self.status_line()}")
@@ -278,7 +290,7 @@ class MontraScan:
                                      f"≈ ${d['out'] - s['size']:+,.2f}. {self.status_line()}",
                                      url=url, url_title=title)
             log.info("montra alert %+.2f%% (%s)", d["pct"], k)
-        elif self._alert_at is not None and d["pct"] < thr - CLEAR_MARGIN_PCT:
+        elif self._alert_at is not None and hp < thr - CLEAR_MARGIN_PCT:
             self._alert_at = None
 
     def render(self) -> str:

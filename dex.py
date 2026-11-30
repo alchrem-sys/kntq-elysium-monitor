@@ -18,6 +18,8 @@ import logging
 import re
 import time
 
+from confirm import Confirm
+
 from config import BRIDGE_URL, KNTQ_HYPEREVM, PUSH_QUIET_S, USDC_HYPEREVM
 
 log = logging.getLogger("dex")
@@ -44,6 +46,7 @@ class DexScan:
         self.size = size              # callable -> lap size, the pin's
         self.hype = hype
         self.snap: dict = {}
+        self._conf = Confirm()
         self.on_quote = None
 
     @property
@@ -114,8 +117,10 @@ class DexScan:
         if not pct:
             return
         spread, fired_at, size = s["pct"], self.rec.get("at"), s["size"]
-        if spread >= pct and (fired_at is None or spread >= fired_at + ESCALATION_PCT):
-            self.store.update("dex", at=round(spread, 3))
+        self._conf.add(spread)
+        held = self._conf.low()      # threshold must hold 3 quotes in a row
+        if held is not None and held >= pct and (fired_at is None or held >= fired_at + ESCALATION_PCT):
+            self.store.update("dex", at=round(held, 3))
             hl = s["hl_pct"]
             vs = (f"HL спот зараз {hl:+.2f}%, ДЕКС краще на {spread - hl:.2f}%" if hl is not None
                   else "HL спот: немає свіжого котирування")

@@ -22,6 +22,8 @@ import logging
 import re
 import time
 
+from confirm import Confirm
+
 from config import (BRIDGE_URL, HYPE_USDC_SPOT_URL, KYBER_HYPE_URL, KYBER_NATIVE, PUSH_QUIET_S,
                     USDC_ELYSIUM)
 
@@ -64,6 +66,7 @@ class HypeScan:
         self.cfg, self.core, self.markets = cfg, core, markets
         self.store, self.tg, self.push = store, tg, push
         self.snap: dict = {}
+        self._conf = Confirm()
         self.fast_until = 0.0
         self.fast_reason = ""
         self._pause = FAST_MIN_S
@@ -171,6 +174,7 @@ class HypeScan:
     async def _alert(self, s: dict) -> None:
         if time.time() - s["kyber_ts"] > FRESH_S:
             return
+        self._conf.add(s["pct"])
         await self._alert_forward(s)
         await self._alert_reverse(s)
 
@@ -179,8 +183,9 @@ class HypeScan:
         if not pct:
             return
         spread, fired_at, size = s["pct"], self.rec.get("at"), s["size"]
-        if spread >= pct and (fired_at is None or spread >= fired_at + ESCALATION_PCT):
-            self.store.update("hype", at=round(spread, 3))
+        held = self._conf.low()      # threshold must hold 3 quotes in a row
+        if held is not None and held >= pct and (fired_at is None or held >= fired_at + ESCALATION_PCT):
+            self.store.update("hype", at=round(held, 3))
             loud = time.time() - (self.rec.get("pushed_ts") or 0) >= PUSH_QUIET_S
             if loud:        # one loud push an hour; the message below is sent every time
                 self.store.update("hype", pushed_ts=time.time())
@@ -205,8 +210,9 @@ class HypeScan:
         if not rev:
             return
         spread, fired_at = s["pct"], self.rec.get("rev_at")
-        if spread <= -rev and (fired_at is None or spread <= fired_at - REV_ESCALATION_PCT):
-            self.store.update("hype", rev_at=round(spread, 3))
+        held = self._conf.high()     # must stay below -rev 3 quotes in a row
+        if held is not None and held <= -rev and (fired_at is None or held <= fired_at - REV_ESCALATION_PCT):
+            self.store.update("hype", rev_at=round(held, 3))
             loud = time.time() - (self.rec.get("rev_pushed_ts") or 0) >= PUSH_QUIET_S
             if loud:
                 self.store.update("hype", rev_pushed_ts=time.time())

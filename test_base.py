@@ -70,6 +70,7 @@ async def run():
     assert sell_into([{"px": "1", "sz": "2"}], 3) is None
     st, tg, mk, core, push = Store(), Tg(), Mk(), Core(), Push()
     b = BaseScan(Cfg(), mk, core, st, tg, push)
+    from confirm import Confirm; b._conf = Confirm(1)  # these tests check the alert logic one quote at a time; the 3-quote gate has test_confirm.py
     assert not b.active
     # /pinbase 3000 posts and pins its own message
     assert await b.pin_command("3000")

@@ -12,7 +12,9 @@ quote, every few seconds, for the size of the pinned message. Exit routes off
 Elysium are no longer scanned.
 
 Alerts: /only (KNTQ) and /hype (HYPE) above a threshold, a group message on
-every step up and a Pushover push at most once an hour.
+every step up and a Pushover push at most once an hour. Every spread alert
+(KNTQ, HYPE both ways, HyperEVM DEX, Base, MONTRA) needs its level to hold
+3 quotes in a row first (confirm.py).
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from markets import Markets
 from notify import Pushover, Telegram
 from state import Store
 from base import BaseScan
+from confirm import Confirm, CONFIRM_TICKS
 from montra import MontraScan
 from bridgewatch import BridgeWatch
 from dex import DexScan
@@ -48,7 +51,7 @@ from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.13.1"
+VERSION = "1.14.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -65,6 +68,7 @@ _snapshot: dict = {}
 # /only re-fires once the spread climbs this much above where it last fired.
 ESCALATION_PCT = 1.0
 _push: Pushover | None = None
+_only_conf = Confirm()
 
 
 async def push(title: str, message: str, priority: int | None = None,
@@ -97,12 +101,14 @@ async def check_only(cfg: Config, store: Store, tg: Telegram, spread: float,
     if not only_pct:
         return
     fired_at = only.get("fired_at")
-    due = spread >= only_pct and (
+    _only_conf.add(spread)
+    held = _only_conf.low()      # the threshold must hold CONFIRM_TICKS quotes in a row
+    due = held is not None and held >= only_pct and (
         not only.get("fired") or
-        (fired_at is not None and spread >= fired_at + ESCALATION_PCT)
+        (fired_at is not None and held >= fired_at + ESCALATION_PCT)
     )
     if due:
-        store.update("only", fired=True, fired_at=round(spread, 3))
+        store.update("only", fired=True, fired_at=round(held, 3))
         loud = time.time() - (only.get("pushed_ts") or 0) >= PUSH_QUIET_S
         if loud:        # one loud push an hour; the message below is sent every time
             store.update("only", pushed_ts=time.time())

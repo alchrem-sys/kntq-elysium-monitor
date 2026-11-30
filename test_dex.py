@@ -39,6 +39,7 @@ async def run():
 
     async def push(title, message, priority=None, url=None, url_title=None): pushes.append(title)
     d = DexScan(Cfg(), mk, st, tg, push, lambda: snap, lambda: 5000.0)
+    from confirm import Confirm; d._conf = Confirm(1)  # these tests check the alert logic one quote at a time; the 3-quote gate has test_confirm.py
     assert await d.round() is None and not mk.calls              # no Elysium quote yet: no Kyber call
     # HL lap of $5000 bought 31,900 KNTQ, Elysium paid 5,050 USDC for them -> HL spread +1.00%
     snap.update(spread=1.0, spread_ts=time.time(), buy_px=0.15674, size=5000.0, sell_used=5050.0, qty=31900.0)

@@ -24,6 +24,8 @@ import logging
 import re
 import time
 
+from confirm import Confirm
+
 from config import HYPE_SPOT_URL
 from pin import _now_local
 
@@ -66,6 +68,7 @@ class BaseScan:
         self.cfg, self.markets, self.core = cfg, markets, core
         self.store, self.tg, self.push = store, tg, pushover
         self.snap: dict = {}
+        self._conf = Confirm()
         self._pause = POLL_S
         self._last_text = ""
         self._last_edit = 0.0
@@ -133,10 +136,12 @@ class BaseScan:
 
     async def _alerts(self, s: dict) -> None:
         subs, changed, now = self.subs, False, time.time()
+        self._conf.add(s["pct"])
+        held = self._conf.low()      # threshold must hold 3 quotes in a row
         for uid, sub in subs.items():
             pct, at = float(sub["pct"]), sub.get("at")
-            if s["pct"] >= pct and (at is None or s["pct"] >= at + ESCALATION_PCT):
-                sub["at"] = round(s["pct"], 3)
+            if held is not None and held >= pct and (at is None or held >= at + ESCALATION_PCT):
+                sub["at"] = round(held, 3)
                 changed = True
                 if now - float(sub.get("pushed") or 0) < PUSH_GAP_S or self.push is None:
                     continue

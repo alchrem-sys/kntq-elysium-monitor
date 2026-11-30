@@ -5,6 +5,8 @@ import os
 os.environ.update(TELEGRAM_BOT_TOKEN="t", TELEGRAM_CHAT_ID="@t", REDIS_URL="rediss://unused")
 
 import main as M  # noqa: E402
+from confirm import Confirm  # noqa: E402
+M._only_conf = Confirm(1)  # these tests check the alert logic one quote at a time; the 3-quote gate has test_confirm.py
 from hyperliquid import Fill  # noqa: E402
 
 
