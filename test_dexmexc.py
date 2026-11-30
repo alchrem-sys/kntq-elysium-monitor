@@ -1,8 +1,8 @@
 """Offline checks for the MONTRA Elysium <-> MEXC scan (python3 test_montra.py)."""
 import asyncio
 
-import montra
-from montra import MontraScan, walk, MONTRA_RE, PINMONTRA_RE
+import dexmexc as montra
+from dexmexc import DexMexcScan, walk, MONTRA, LIQUIDV
 
 BOOK = {"bids": [["0.03100", "10000"], ["0.03000", "100000"]],
         "asks": [["0.03200", "10000"], ["0.03300", "100000"]]}
@@ -41,11 +41,13 @@ async def main():
     assert abs(q - 11000) < 1e-6 and w == 0.033
     assert walk([["1", "1"]], qty=5) is None
     # regexes
+    MONTRA_RE, PINMONTRA_RE = MONTRA.cmd_re(), MONTRA.pin_re()
     assert MONTRA_RE.match("/montra 3").group(1) == "3" and MONTRA_RE.match("/montra").group(1) is None
     assert PINMONTRA_RE.match("/pinmontra 1k").group(1) == "1k" and not MONTRA_RE.match("/pinmontra 5")
+    assert LIQUIDV.cmd_re().match("/liquidv 20") and not LIQUIDV.cmd_re().match("/montra 20")
 
     store, push, tg = Store(), Push(), TG()
-    s = MontraScan(None, Markets(), None, store, tg, push)
+    s = DexMexcScan(MONTRA, None, Markets(), None, store, tg, push)
 
     async def book():
         return BOOK
@@ -94,6 +96,17 @@ async def main():
     await s.pin_command("500")
     assert store.get("montra")["on"] and store.get("montra")["message_id"] == 7
     print(txt)
+
+    # LIQUIDV: only DEX -> MEXC, no reverse quote at all
+    st2, push2, tg2 = Store(), Push(), TG()
+    lq = DexMexcScan(LIQUIDV, None, Markets(), None, st2, tg2, push2)
+    lq._book = book
+    snap = await lq.round()
+    assert "dm" in snap and "md" not in snap and st2.get("liquidv") == {}, snap
+    t2 = lq.render()
+    assert "MEXC → ДЕКС" not in t2 and "LIQUIDV: Elysium ДЕКС → MEXC" in t2 and "$100" in t2, t2
+    assert len(lq._buttons()["inline_keyboard"][0]) == 1
+    print(t2)
     print("ok")
 
 asyncio.run(main())
