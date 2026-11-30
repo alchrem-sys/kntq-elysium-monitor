@@ -45,13 +45,14 @@ from state import Store
 from base import BaseScan
 from confirm import Confirm, CONFIRM_TICKS
 from dexmexc import SPECS, DexMexcScan
+from zerorpc import ZeroRpcWatch
 from bridgewatch import BridgeWatch
 from dex import DexScan
 from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -281,9 +282,10 @@ async def run() -> int:
         dex.on_quote = pin.kick
         base = BaseScan(cfg, markets, core, store, tg, _push)
         bridge = BridgeWatch(store, tg, http, push)
+        zerorpc = ZeroRpcWatch(store, tg, http, push)
         dexmexc = [DexMexcScan(sp, cfg, markets, http, store, tg, _push) for sp in SPECS]
         commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex, base,
-                                 bridge, dexmexc)
+                                 bridge, dexmexc, zerorpc)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
@@ -310,6 +312,7 @@ async def run() -> int:
             f"<code>/montra 20</code> — алерт у групу і Pushover від 20% (+ статус депів MEXC)\n"
             f"<code>/pinliquidv 100</code> — закріп LIQUIDV Elysium ДЕКС → MEXC · "
             f"<code>/liquidv 20</code> — алерт від 20%\n"
+            f"<code>/zerorpc</code> — чи з'явився публічний RPC у Zero (пуш, коли відкриють)\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
             f"${whales.min_usd:,.0f}",
             alert_buttons(None, cfg.notional_usd),
@@ -325,6 +328,7 @@ async def run() -> int:
             asyncio.create_task(dex.run(_stop)),
             asyncio.create_task(base.run(_stop)),
             asyncio.create_task(bridge.run(_stop)),
+            asyncio.create_task(zerorpc.run(_stop)),
             *(asyncio.create_task(x.run(_stop)) for x in dexmexc),
         ]
         await _stop.wait()

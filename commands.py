@@ -16,6 +16,7 @@ from config import Config
 from markets import Markets
 from base import BASE_RE, PINBASE_RE
 from bridgewatch import BRIDGE_RE
+from zerorpc import ZERORPC_RE
 from dex import DEX_RE
 from hype import HYPE_RE, MAXPULL_RE
 from pin import PIN_RE
@@ -52,7 +53,8 @@ class Runtime:
 class CommandServer:
     def __init__(self, cfg: Config, http: httpx.AsyncClient, markets: Markets,
                  store, runtime: Runtime, tg, snapshot, pushover=None, whales=None, pin=None,
-                 hype=None, dex=None, base=None, bridge=None, dexmexc=None):
+                 hype=None, dex=None, base=None, bridge=None, dexmexc=None, zerorpc=None):
+        self.zerorpc = zerorpc
         self.bridge = bridge
         self.dexmexc = list(dexmexc or [])
         self.hype = hype
@@ -195,6 +197,8 @@ class CommandServer:
                 changed = await self.dex.command(m.group(1))
         elif BRIDGE_RE.match(text) and self.bridge is not None:
             await self.bridge.command()
+        elif ZERORPC_RE.match(text) and self.zerorpc is not None:
+            await self.zerorpc.command()
         elif (m := PINBASE_RE.match(text)) and self.base is not None:
             if await gate():
                 changed = await self.base.pin_command(m.group(1))
