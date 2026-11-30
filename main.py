@@ -41,12 +41,13 @@ from markets import Markets
 from notify import Pushover, Telegram
 from state import Store
 from base import BaseScan
+from bridgewatch import BridgeWatch
 from dex import DexScan
 from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -272,7 +273,9 @@ async def run() -> int:
         hype.on_quote = pin.kick
         dex.on_quote = pin.kick
         base = BaseScan(cfg, markets, core, store, tg, _push)
-        commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex, base)
+        bridge = BridgeWatch(store, tg, http, push)
+        commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex, base,
+                                 bridge)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
@@ -292,6 +295,7 @@ async def run() -> int:
             f"(увімкнено) / звичайний темп\n"
             f"<code>/dex</code> — спред KNTQ з HyperEVM ДЕКСу в Elysium "
             f"(повідомлення в групу від 2%, <code>/dex 2</code>, <code>/dex off</code>)\n"
+            f"<code>/bridge</code> — скільки зараз іде вивід Елізіум → HyperEVM (пишу сюди, коли змінять)\n"
             f"<code>/pinbase 3000</code> — окремий закріп: KNTQ з Base ДЕКСу на HL · "
             f"<code>/base 1</code> — пуш тобі від 1% (кожен свій)\n"
             f"<code>/whales</code> — кити KNTQ: пуш, коли продають маркетом від "
@@ -308,6 +312,7 @@ async def run() -> int:
             asyncio.create_task(hype.run(_stop)),
             asyncio.create_task(dex.run(_stop)),
             asyncio.create_task(base.run(_stop)),
+            asyncio.create_task(bridge.run(_stop)),
         ]
         await _stop.wait()
         for task in tasks:
