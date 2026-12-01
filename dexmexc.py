@@ -8,9 +8,11 @@ One DexMexcScan per token (Spec below): MONTRA both ways, LIQUIDV only DEX -> ME
 
 Deposit/withdrawal fees and gas do not scale with size and are not included.
 
-DEX quotes come from OpenOcean (LI.FI as fallback), not KyberSwap: Kyber's rate
-limit is kept for KNTQ, HYPE and Base (owner's call, 2026-12-01). Both were within
-0.1-0.3% of Kyber on these tokens when checked.
+DEX quotes do not use KyberSwap: Kyber's rate limit is kept for KNTQ, HYPE and Base
+(owner's call, 2026-12-01). Order: OpenOcean (it answers 403 to Railway's IP, so after
+a 403 it is skipped for 30 min), then Relay (same-chain swap quote, its 0.15% fee is
+already taken out, so slightly conservative), then LI.FI (only 75 quotes / 2 h without
+a key). All three were within 0.1-0.3% of Kyber on these tokens when checked.
 
 Alert: when a direction holds the threshold (default 20%) for 3 quotes in a row the
 group gets a message with buttons and everyone with a /pushover key gets a push;
@@ -48,10 +50,13 @@ MEXC_DEPTH = "https://api.mexc.com/api/v3/depth"
 MEXC_CONFIG = "https://api.mexc.com/api/v3/capital/config/getall"
 STATUS_S = 60.0
 MEXC_TAKER_PCT = 0.05
-POLL_S = 4.0
+POLL_S = 6.0               # Relay allows ~50 quotes a minute; MONTRA pinned uses 2 per round
 ALERT_ONLY_POLL_S = 15.0   # no pin: alert-only pace (OpenOcean/LI.FI, not Kyber)
 OPENOCEAN = "https://open-api.openocean.finance/v4/99901/quote"     # 99901 = Elysium
 LIFI = "https://li.quest/v1/quote"
+RELAY = "https://api.relay.link/quote"
+OO_SKIP_S = 1800.0
+_oo_skip_until = 0.0
 AGG_GAP_S = 1.1            # own pace for these two public APIs, shared by MONTRA and LIQUIDV
 _agg_lock = asyncio.Lock()
 _agg_next = 0.0
@@ -267,29 +272,43 @@ class DexMexcScan:
                  for name, v in self.nets.items()]
         return "Депи MEXC · " + " · ".join(parts) + (f" ({self.nets_err})" if self.nets_err else "")
 
-    async def _agg(self, url: str, params: dict) -> dict | None:
-        global _agg_next
+    async def _agg(self, url: str, params: dict, post: bool = False) -> dict | None:
+        global _agg_next, _oo_skip_until
         async with _agg_lock:
             now = time.monotonic()
             if now < _agg_next:
                 await asyncio.sleep(_agg_next - now)
             _agg_next = time.monotonic() + AGG_GAP_S
             try:
-                r = await self.http.get(url, params=params, timeout=15)
+                if post:
+                    r = await self.http.post(url, json=params, timeout=15)
+                else:
+                    r = await self.http.get(url, params=params, timeout=15)
                 if r.is_success:
                     return r.json()
+                if url == OPENOCEAN and r.status_code in (401, 403):
+                    _oo_skip_until = time.monotonic() + OO_SKIP_S
+                    log.warning("OpenOcean %s for this IP: skipped for %.0f min", r.status_code, OO_SKIP_S / 60)
+                    return None
                 log.warning("%s quote %s: %s", url.split("/")[2], r.status_code, r.text[:120])
             except (httpx.HTTPError, ValueError) as exc:
                 log.warning("%s quote error: %s", url.split("/")[2], exc)
         return None
 
     async def quote(self, token_in: str, token_out: str, raw: str) -> tuple[int, str] | None:
-        """Raw amount out on Elysium and which aggregator gave it: OpenOcean, else LI.FI."""
-        j = await self._agg(OPENOCEAN, {"inTokenAddress": token_in, "outTokenAddress": token_out,
-                                        "amountDecimals": raw, "gasPriceDecimals": "1000000000"})
-        out = ((j or {}).get("data") or {}).get("outAmount")
+        """Raw amount out on Elysium and which aggregator gave it: OpenOcean, Relay, LI.FI."""
+        if time.monotonic() >= _oo_skip_until:
+            j = await self._agg(OPENOCEAN, {"inTokenAddress": token_in, "outTokenAddress": token_out,
+                                            "amountDecimals": raw, "gasPriceDecimals": "1000000000"})
+            out = ((j or {}).get("data") or {}).get("outAmount")
+            if out and int(out) > 0:
+                return int(out), "OpenOcean"
+        j = await self._agg(RELAY, {"user": QUOTER, "originChainId": 99901, "destinationChainId": 99901,
+                                    "originCurrency": token_in, "destinationCurrency": token_out,
+                                    "amount": raw, "tradeType": "EXACT_INPUT"}, post=True)
+        out = (((j or {}).get("details") or {}).get("currencyOut") or {}).get("amount")
         if out and int(out) > 0:
-            return int(out), "OpenOcean"
+            return int(out), "Relay"
         j = await self._agg(LIFI, {"fromChain": 99901, "toChain": 99901, "fromToken": token_in,
                                    "toToken": token_out, "fromAmount": raw, "fromAddress": QUOTER})
         out = ((j or {}).get("estimate") or {}).get("toAmount")

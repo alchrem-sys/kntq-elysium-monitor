@@ -55,7 +55,7 @@ from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.19.0"
+VERSION = "1.19.1"
 
 logging.basicConfig(
     level=logging.INFO,
