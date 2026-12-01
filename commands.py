@@ -18,6 +18,7 @@ from base import BASE_RE, PINBASE_RE
 from bridgewatch import BRIDGE_RE
 from zerorpc import ZERORPC_RE
 from after import PUSH_AFTER_RE
+from hedge import CALC_RE
 from dex import DEX_RE
 from hype import HYPE_RE, MAXPULL_RE
 from pin import PIN_RE
@@ -54,7 +55,8 @@ class Runtime:
 class CommandServer:
     def __init__(self, cfg: Config, http: httpx.AsyncClient, markets: Markets,
                  store, runtime: Runtime, tg, snapshot, pushover=None, whales=None, pin=None,
-                 hype=None, dex=None, base=None, bridge=None, dexmexc=None, zerorpc=None, after=None):
+                 hype=None, dex=None, base=None, bridge=None, dexmexc=None, zerorpc=None, after=None, hedge=None):
+        self.hedge = hedge
         self.zerorpc = zerorpc
         self.after = after
         self.bridge = bridge
@@ -201,6 +203,9 @@ class CommandServer:
             await self.bridge.command()
         elif ZERORPC_RE.match(text) and self.zerorpc is not None:
             await self.zerorpc.command()
+        elif (m := CALC_RE.match(text)) and self.hedge is not None:
+            if await gate():
+                await self.hedge.command(bool(m.group(1)))
         elif (m := PUSH_AFTER_RE.match(text)) and self.after is not None:
             if m.group(1) is None:
                 await self.after.command(None)
