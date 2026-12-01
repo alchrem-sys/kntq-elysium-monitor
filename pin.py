@@ -47,6 +47,7 @@ class SpreadPin:
     def __init__(self, cfg, store, tg, runtime, snapshot, hype=None, dex=None):
         self.hype = hype
         self.dex = dex
+        self.extra: list = []   # more scans with .lines(), e.g. Elysium → Aftermath
         self.cfg = cfg
         self.store = store
         self.tg = tg
@@ -136,6 +137,8 @@ class SpreadPin:
             lines.append(f"↩️ Elysium дешевший на {-spread:.2f}% — зворотний бік")
         if self.dex is not None:
             lines += self.dex.lines()
+        for x in self.extra:
+            lines += x.lines()
         stamp = datetime.fromtimestamp(ts, WARSAW).strftime("%H:%M:%S")
         lines += hype
         hs = (self.hype.snap or {}).get("kyber_ts") if self.hype is not None else None

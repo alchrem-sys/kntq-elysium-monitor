@@ -31,8 +31,6 @@ import config
 from commands import CommandServer, Runtime
 from config import (
     HYPE_SPOT_URL,
-    KNTQ_ELYSIUM,
-    USDC_ELYSIUM,
     Config,
     HYPERCORE_HYPE_USDC,
     PUSH_QUIET_S,
@@ -49,13 +47,14 @@ from base import BaseScan
 from confirm import Confirm, CONFIRM_TICKS
 from dexmexc import SPECS, DexMexcScan
 from zerorpc import ZeroRpcWatch
+from after import AfterScan
 from bridgewatch import BridgeWatch
 from dex import DexScan
 from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.19.1"
+VERSION = "1.20.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -73,9 +72,6 @@ _snapshot: dict = {}
 ESCALATION_PCT = 1.0
 _push: Pushover | None = None
 _only_conf = Confirm()
-_only_rev_conf = Confirm()
-REV_ESCALATION_PCT = 1.0     # reverse alert fires again when the spread deepens this much
-KYBER_KNTQ_BUY_URL = f"https://kyberswap.com/swap/elysium?inputCurrency={USDC_ELYSIUM}&outputCurrency={KNTQ_ELYSIUM}"
 
 
 async def push(title: str, message: str, priority: int | None = None,
@@ -139,42 +135,6 @@ async def check_only(cfg: Config, store: Store, tg: Telegram, spread: float,
         log.info("ONLY re-armed at %+.2f%%", spread)
 
 
-async def check_only_rev(cfg: Config, store: Store, tg: Telegram, spread: float,
-                         fill, sell_used: float, size: float) -> None:
-    """/only rev N: KNTQ much cheaper on Elysium than on HL (spread at or below -N%),
-    held 3 quotes in a row. Group message on every -1% step, Pushover at most once an hour."""
-    only = store.get("only")
-    rev = only.get("rev_pct")
-    if not rev:
-        return
-    fired_at = only.get("rev_at")
-    _only_rev_conf.add(spread)
-    held = _only_rev_conf.high()     # must stay below -rev for 3 quotes in a row
-    if held is not None and held <= -rev and (fired_at is None or held <= fired_at - REV_ESCALATION_PCT):
-        store.update("only", rev_at=round(held, 3))
-        loud = time.time() - (only.get("rev_pushed_ts") or 0) >= PUSH_QUIET_S
-        ely_px, hl_px = sell_used / fill.qty, fill.avg_px
-        if loud:
-            store.update("only", rev_pushed_ts=time.time())
-            await push(f"KNTQ обернений спред {_pct(spread)}",
-                       f"На Elysium KNTQ дешевший, ніж на HL: {ely_px:.5f} проти {hl_px:.5f}. "
-                       f"Поріг −{rev:.1f}%.",
-                       url=KYBER_KNTQ_BUY_URL, url_title="Kyber KNTQ")
-        await tg.send(
-            f"🔻 <b>KNTQ обернений спред {_pct(spread)}</b>  (поріг −{rev:.1f}%)\n\n"
-            f"Elysium: {ely_px:.5f}\n"
-            f"HL (купівля з комісією): {hl_px:.5f}\n"
-            f"KNTQ на Elysium дешевший на {-spread:.2f}% (на ${size:,.0f})"
-            + ("" if loud else "\n🔇 без пуша: Pushover мовчить годину після останнього"),
-            [[{"text": "Kyber KNTQ (Elysium)", "url": KYBER_KNTQ_BUY_URL},
-              {"text": "Hype Spot", "url": HYPE_SPOT_URL}]],
-        )
-        log.info("ONLY reverse alert at %+.2f%%", spread)
-    elif fired_at is not None and spread > -rev + cfg.clear_margin_pct:
-        store.update("only", rev_at=None)
-        log.info("ONLY reverse re-armed at %+.2f%%", spread)
-
-
 KNTQ_MAX_MIN_S = 1.3     # max pull: never ask Kyber for KNTQ faster than this
 KNTQ_MAX_MAX_S = 20.0    # ceiling of the back-off while Kyber refuses
 
@@ -221,7 +181,6 @@ async def spread_loop(cfg: Config, rt, core: HyperCore, markets: Markets,
                     pin.kick()
                 store.update("spread", last_pct=round(spread, 3))
                 await check_only(cfg, store, tg, spread, fill, sell_used, size)
-                await check_only_rev(cfg, store, tg, spread, fill, sell_used, size)
                 if (last_logged is None or abs(spread - last_logged) >= 0.1
                         or now - last_log_ts >= 60):
                     log.info("fast spread %+.2f%% | buy %.5f | sell %.2f USDC",
@@ -338,6 +297,8 @@ async def run() -> int:
         dex = DexScan(cfg, markets, store, tg, push, snapshot,
                       lambda: pin.size if pin.on else cfg.notional_usd, hype)
         pin.dex = dex
+        after = AfterScan(cfg, markets, http, store, tg, push, lambda: pin.size if pin.on else cfg.notional_usd)
+        pin.extra.append(after)
         hype.on_quote = pin.kick
         dex.on_quote = pin.kick
         base = BaseScan(cfg, markets, core, store, tg, _push)
@@ -345,13 +306,13 @@ async def run() -> int:
         zerorpc = ZeroRpcWatch(store, tg, http, push)
         dexmexc = [DexMexcScan(sp, cfg, markets, http, store, tg, _push) for sp in SPECS]
         commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex, base,
-                                 bridge, dexmexc, zerorpc)
+                                 bridge, dexmexc, zerorpc, after)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
             f"Спред KNTQ і HYPE з HL в Elysium, пули виходу більше не скануються\n\n"
-            f"<code>/only 1</code> — алерт по спреду KNTQ (пуш раз на годину) · "
-            f"<code>/only rev 3</code> — обернений, коли на Elysium дешевше на 3%\n"
+            f"<code>/only 1</code> — алерт по спреду KNTQ (пуш раз на годину)\n"
+            f"<code>/push after 5</code> — алерт: купівля KNTQ на Elysium (Kyber) + шорт Aftermath від 5%\n"
             f"<code>/pushover USER_KEY</code> — свій Pushover, краще в лс боту (кожен свій)\n"
             f"<code>/allow</code> у відповідь на повідомлення — дати доступ другу\n"
             f"<code>/myid</code> — показати свій ID\n"
@@ -390,6 +351,7 @@ async def run() -> int:
             asyncio.create_task(base.run(_stop)),
             asyncio.create_task(bridge.run(_stop)),
             asyncio.create_task(zerorpc.run(_stop)),
+            asyncio.create_task(after.run(_stop)),
             *(asyncio.create_task(x.run(_stop)) for x in dexmexc),
         ]
         await _stop.wait()
