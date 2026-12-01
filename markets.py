@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
 
 import httpx
@@ -42,6 +43,9 @@ class Markets:
         self.kyber_gap = KYBER_MIN_GAP_S    # adaptive: whatever rate Kyber currently tolerates
         self.kyber_http: httpx.AsyncClient | None = None   # set when KYBER_PROXY_URL is configured
         self.proxy_fail = 0
+        self.proxy_note = ""
+        self._proxy_streak = 0
+        self._proxy_skip_until = 0.0
         self._429_logged = 0.0
 
     @property
@@ -90,18 +94,26 @@ class Markets:
             return r
 
     async def _get(self, url: str, params: dict) -> httpx.Response:
-        """Through the proxy when one is set; a proxy failure falls back to direct for that call."""
-        if self.kyber_http is not None:
+        """Through the proxy when one is set; a proxy failure falls back to direct for that call.
+        After 5 failures in a row the proxy is skipped for 10 minutes, then tried again."""
+        if self.kyber_http is not None and time.monotonic() >= self._proxy_skip_until:
             try:
                 r = await self.kyber_http.get(url, params=params, headers=KYBER_HEADERS)
                 if r.status_code in (407, 502, 503) and "kyberswap" not in r.text[:400].lower():
                     raise httpx.ProxyError(f"proxy answered {r.status_code}")
+                self._proxy_streak = 0
                 return r
             except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 self.proxy_fail += 1
-                if self.proxy_fail <= 3 or self.proxy_fail % 100 == 0:
-                    log.warning("Kyber proxy failed (%s, #%d); this call goes direct", type(exc).__name__,
-                                self.proxy_fail)
+                self._proxy_streak += 1
+                # the reason only, never the URL: it carries the proxy password
+                why = re.sub(r"[a-z]+://\S*@\S+", "<proxy>", str(exc))[:120]
+                self.proxy_note = f"{type(exc).__name__}: {why}"
+                if self._proxy_streak >= 5:
+                    self._proxy_skip_until = time.monotonic() + 600
+                    log.warning("Kyber proxy failed 5x in a row (%s); direct for 10 min", self.proxy_note)
+                elif self.proxy_fail <= 3:
+                    log.warning("Kyber proxy failed (%s); this call goes direct", self.proxy_note)
         return await self.http.get(url, params=params, headers=KYBER_HEADERS)
 
     # ---------- Elysium sell side ----------
