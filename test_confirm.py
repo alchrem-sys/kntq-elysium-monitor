@@ -48,3 +48,29 @@ async def go():
     print("ok")
 
 asyncio.run(go())
+
+
+async def rev():
+    """/only rev: reverse KNTQ alert, 3 quotes below -N in a row, escalation, re-arm."""
+    pushes = []
+    async def push(*a, **k): pushes.append(a[0])
+    M.push = push
+    M._only_rev_conf = Confirm()
+    st, tg = Store(), Tg()
+    st.update("only", pct=None, rev_pct=3.0)
+    fill = Fill(20000.0, 0.25, 5000.0, 0.25, 90000.0, True)
+    tick = lambda sp: M.check_only_rev(Cfg(), st, tg, sp, fill, 5000 * (1 + sp / 100), 5000.0)  # noqa: E731
+    await tick(-3.5); await tick(-4.0)
+    assert not pushes and tg.n == 0
+    await tick(-3.2)
+    assert len(pushes) == 1 and "обернений" in pushes[0] and tg.n == 1 and st.get("only")["rev_at"] == -3.2
+    await tick(-3.4)
+    assert tg.n == 1                                 # not 1% deeper yet
+    for v in (-4.5, -4.6, -4.4):
+        await tick(v)
+    assert tg.n == 2 and len(pushes) == 1           # deeper step: message, push muted for the hour
+    await tick(-2.0)                                 # back above -3 + margin: re-armed
+    assert st.get("only")["rev_at"] is None
+    print("rev ok")
+
+asyncio.run(rev())

@@ -31,7 +31,7 @@ PUSHOVER_RE = re.compile(r"^/pushover(?:@\S+)?(?:\s+(\S+))?(?:\s+(\S+))?\s*$", r
 ALLOW_RE = re.compile(r"^/(allow|deny)(?:@\S+)?(?:\s+(\d+))?\s*$", re.I)
 MYID_RE = re.compile(r"^/myid(?:@\S+)?\s*$", re.I)
 POLL_RE = re.compile(r"^/poll(?:@\S+)?(?:\s+([0-9]*\.?[0-9]+))?\s*$", re.I)
-ONLY_RE = re.compile(r"^/(?:only|spread)(?:@\S+)?(?:\s+(off|[0-9]*\.?[0-9]+)\s*%?)?\s*$", re.I)
+ONLY_RE = re.compile(r"^/(?:only|spread)(?:@\S+)?(?:\s+((?:rev\s+)?(?:off|-?[0-9]*\.?[0-9]+)))?\s*%?\s*$", re.I)
 
 class Runtime:
     """Values the operator can change at runtime, persisted in Redis."""
@@ -332,11 +332,32 @@ class CommandServer:
     async def _cmd_only(self, value: str | None) -> None:
         """Alert on the KNTQ spread (/spread is the same command)."""
         current = self.store.get("only").get("pct")
+        rev = self.store.get("only").get("rev_pct")
         if value is None:
             state = f"<b>{current:.2f}%</b>" if current else "вимкнено"
+            rstate = f"від <b>−{rev:.1f}%</b>" if rev else "вимкнено"
             await self.tg.send(
                 f"Стеження за спредом: {state}\n"
-                f"Увімкнути: <code>/only 2</code> · вимкнути: <code>/only off</code>"
+                f"Обернений (KNTQ на Elysium дешевший): {rstate}\n"
+                f"Увімкнути: <code>/only 2</code> · вимкнути: <code>/only off</code>\n"
+                f"Обернений: <code>/only rev 3</code> · <code>/only rev off</code>"
+            )
+            return
+        words = value.lower().split()
+        if words[0] == "rev":
+            if words[1] == "off":
+                self.store.update("only", rev_pct=None, rev_at=None)
+                await self.tg.send("🔕 Обернений алерт KNTQ вимкнено.")
+                return
+            depth = abs(float(words[1]))
+            if not 0.1 <= depth <= 50:
+                await self.tg.send("Поріг оберненого між 0.1% і 50%, напр. <code>/only rev 3</code>")
+                return
+            self.store.update("only", rev_pct=depth, rev_at=None, rev_pushed_ts=None)
+            await self.tg.send(
+                f"🔻 Обернений алерт KNTQ: коли спред <b>−{depth:.1f}%</b> і нижче (KNTQ на Elysium дешевший, "
+                f"ніж на HL) 3 котирування підряд, пуш у Pushover і повідомлення тут.\n"
+                f"Pushover після пуша мовчить годину; повідомлення тут ідуть на кожен −1%."
             )
             return
         if value.lower() == "off":
@@ -369,6 +390,8 @@ class CommandServer:
             f"Продаж Elysium: {snap['sell_used'] / snap['qty']:.5f} → {snap['sell_used']:,.2f} USDC\n"
             + ("\n".join(self.dex.lines()) + "\n" if self.dex is not None else "")
             + f"Алерт: {f'від {only:.2f}%' if only else 'вимкнено'}"
+            + (f" · обернений від −{self.store.get('only')['rev_pct']:.1f}%"
+               if self.store.get("only").get("rev_pct") else "")
             + ("\n\n" + "\n".join(self.hype.lines()) if self.hype is not None else "")
         )
 
