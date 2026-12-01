@@ -47,7 +47,12 @@ async def main():
     assert LIQUIDV.cmd_re().match("/liquidv 20") and not LIQUIDV.cmd_re().match("/montra 20")
 
     store, push, tg = Store(), Push(), TG()
-    s = DexMexcScan(MONTRA, None, Markets(), None, store, tg, push)
+    s = DexMexcScan(MONTRA, None, None, None, store, tg, push)
+    mk = Markets()
+    async def q(ti, to, raw):
+        r = await mk.quote_elysium(ti, to, raw)
+        return (r[0], "OpenOcean") if r else None
+    s.quote = q
 
     async def book():
         return BOOK
@@ -95,11 +100,13 @@ async def main():
     assert "затонкий" in txt and "MEXC → ДЕКС" in txt, txt
     await s.pin_command("500")
     assert store.get("montra")["on"] and store.get("montra")["message_id"] == 7
+    assert "ДЕКС: OpenOcean" in txt, txt
     print(txt)
 
     # LIQUIDV: only DEX -> MEXC, no reverse quote at all
     st2, push2, tg2 = Store(), Push(), TG()
-    lq = DexMexcScan(LIQUIDV, None, Markets(), None, st2, tg2, push2)
+    lq = DexMexcScan(LIQUIDV, None, None, None, st2, tg2, push2)
+    lq.quote = q
     lq._book = book
     snap = await lq.round()
     assert "dm" in snap and "md" not in snap and st2.get("liquidv") == {}, snap

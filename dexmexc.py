@@ -8,6 +8,10 @@ One DexMexcScan per token (Spec below): MONTRA both ways, LIQUIDV only DEX -> ME
 
 Deposit/withdrawal fees and gas do not scale with size and are not included.
 
+DEX quotes come from OpenOcean (LI.FI as fallback), not KyberSwap: Kyber's rate
+limit is kept for KNTQ, HYPE and Base (owner's call, 2026-12-01). Both were within
+0.1-0.3% of Kyber on these tokens when checked.
+
 Alert: when a direction holds the threshold (default 20%) for 3 quotes in a row the
 group gets a message with buttons and everyone with a /pushover key gets a push;
 again on every further +5%, at most once per 10 min, re-armed 2% below the threshold.
@@ -45,8 +49,13 @@ MEXC_CONFIG = "https://api.mexc.com/api/v3/capital/config/getall"
 STATUS_S = 60.0
 MEXC_TAKER_PCT = 0.05
 POLL_S = 4.0
-ALERT_ONLY_POLL_S = 30.0   # no pin: alert-only pace, leaves Kyber room for KNTQ/HYPE
-PRESSURE_POLL_S = 60.0     # while Kyber pushes back (429s), secondary scans wait this long
+ALERT_ONLY_POLL_S = 15.0   # no pin: alert-only pace (OpenOcean/LI.FI, not Kyber)
+OPENOCEAN = "https://open-api.openocean.finance/v4/99901/quote"     # 99901 = Elysium
+LIFI = "https://li.quest/v1/quote"
+AGG_GAP_S = 1.1            # own pace for these two public APIs, shared by MONTRA and LIQUIDV
+_agg_lock = asyncio.Lock()
+_agg_next = 0.0
+QUOTER = "0x42695f711001a2a0bc1191a71b8f9f50e60c3d22"   # any address: LI.FI wants a fromAddress for a quote
 MAX_PAUSE_S = 30.0
 EDIT_S = 15.0
 FORCE_EDIT_S = 60.0
@@ -177,8 +186,6 @@ class DexMexcScan:
                     s = await self.round()
                     self._pause = max(POLL_S, self._pause * 0.85) if s else min(MAX_PAUSE_S, self._pause * 2)
                     wait = self._pause if self.rec.get("on") else max(self._pause, ALERT_ONLY_POLL_S)
-                    if getattr(self.markets, "kyber_pressure", False):
-                        wait = max(wait, PRESSURE_POLL_S)
                     if self.rec.get("on"):
                         await self._maybe_publish()
                 except Exception as exc:  # noqa: BLE001 - a bad round must not kill the loop
@@ -260,6 +267,36 @@ class DexMexcScan:
                  for name, v in self.nets.items()]
         return "Депи MEXC · " + " · ".join(parts) + (f" ({self.nets_err})" if self.nets_err else "")
 
+    async def _agg(self, url: str, params: dict) -> dict | None:
+        global _agg_next
+        async with _agg_lock:
+            now = time.monotonic()
+            if now < _agg_next:
+                await asyncio.sleep(_agg_next - now)
+            _agg_next = time.monotonic() + AGG_GAP_S
+            try:
+                r = await self.http.get(url, params=params, timeout=15)
+                if r.is_success:
+                    return r.json()
+                log.warning("%s quote %s: %s", url.split("/")[2], r.status_code, r.text[:120])
+            except (httpx.HTTPError, ValueError) as exc:
+                log.warning("%s quote error: %s", url.split("/")[2], exc)
+        return None
+
+    async def quote(self, token_in: str, token_out: str, raw: str) -> tuple[int, str] | None:
+        """Raw amount out on Elysium and which aggregator gave it: OpenOcean, else LI.FI."""
+        j = await self._agg(OPENOCEAN, {"inTokenAddress": token_in, "outTokenAddress": token_out,
+                                        "amountDecimals": raw, "gasPriceDecimals": "1000000000"})
+        out = ((j or {}).get("data") or {}).get("outAmount")
+        if out and int(out) > 0:
+            return int(out), "OpenOcean"
+        j = await self._agg(LIFI, {"fromChain": 99901, "toChain": 99901, "fromToken": token_in,
+                                   "toToken": token_out, "fromAmount": raw, "fromAddress": QUOTER})
+        out = ((j or {}).get("estimate") or {}).get("toAmount")
+        if out and int(out) > 0:
+            return int(out), "LI.FI"
+        return None
+
     async def round(self) -> dict | None:
         size, fee = self.size, MEXC_TAKER_PCT / 100.0
         book = await self._book()
@@ -267,8 +304,9 @@ class DexMexcScan:
             return None
         s: dict = {"ts": time.time(), "size": size, "bid": float(book["bids"][0][0]), "ask": float(book["asks"][0][0])}
         # DEX -> MEXC
-        q = await self.markets.quote_elysium(USDC_ELYSIUM, self.sp.token, str(int(size * 1e6)), soft=True)
+        q = await self.quote(USDC_ELYSIUM, self.sp.token, str(int(size * 1e6)))
         if q and q[0] > 0:
+            s["agg"] = q[1]
             qty = q[0] / 10 ** self.sp.decimals
             sold = walk(book["bids"], qty=qty)
             if sold:
@@ -281,8 +319,9 @@ class DexMexcScan:
         bought = walk(book["asks"], usd=size) if "md" in self.sp.dirs else None
         if bought:
             qty = bought[0] * (1 - fee)
-            q = await self.markets.quote_elysium(self.sp.token, USDC_ELYSIUM, str(int(qty * 10 ** self.sp.decimals)), soft=True)
+            q = await self.quote(self.sp.token, USDC_ELYSIUM, str(int(qty * 10 ** self.sp.decimals)))
             if q and q[0] > 0:
+                s["agg"] = q[1]
                 out = q[0] / 1e6
                 s["md"] = {"qty": qty, "buy": size / bought[0], "worst": bought[2], "sell": out / qty,
                            "out": out, "pct": (out / size - 1) * 100}
@@ -353,7 +392,7 @@ class DexMexcScan:
                 else:
                     lines.append(f"⚪️ {name}: нема котирування")
             lines.append(f"MEXC бід {fp(s['bid'])} / аск {fp(s['ask'])} · тейкер MEXC {MEXC_TAKER_PCT:g}%, "
-                         "без комісій депу/виводу")
+                         f"без комісій депу/виводу · ДЕКС: {s.get('agg', '-')}")
             age = time.time() - s["ts"]
             if age > STALE_S:
                 lines.append(f"⚠️ котирування {age:.0f} с тому")
