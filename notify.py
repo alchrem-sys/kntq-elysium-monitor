@@ -22,7 +22,8 @@ class Telegram:
     async def call(self, method: str, **payload) -> dict:
         """One Bot API call, no retries. Returns the parsed reply ({ok, ...})."""
         payload.setdefault("chat_id", self._chat_id)
-        if method == "sendMessage" and self._thread_id:
+        # the forum topic belongs to the group only: a private chat has no threads
+        if method == "sendMessage" and self._thread_id and str(payload["chat_id"]) == str(self._chat_id):
             payload.setdefault("message_thread_id", self._thread_id)
         try:
             r = await self.http.post(f"{self._base}/{method}", json=payload)

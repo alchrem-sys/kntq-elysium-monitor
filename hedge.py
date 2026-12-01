@@ -347,7 +347,7 @@ class HedgeCalc:
 
     # ---------- /calc ----------
 
-    async def command(self, uid: str, name: str, new: bool) -> None:
+    async def command(self, uid: str, name: str, new: bool, private: bool = False) -> None:
         dom = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
         if not dom:
             await self.tg.send("Калькулятор хеджа запущений, але в сервісу ще нема публічного домену Railway.")
@@ -361,5 +361,9 @@ class HedgeCalc:
                                     f"https://{dom}/?k={key}\n"
                                     "Розрахунки і пуші тільки твої. Посилання нікому не кидай; "
                                     "<code>/calc new</code> — новий ключ, старе посилання перестане працювати.")
+        if not r.get("ok"):
+            log.warning("calc link to %s failed: %s", uid, r.get("description"))
+        if private and r.get("ok"):
+            return            # asked in the private chat: the link is the answer, the group hears nothing
         await self.tg.send(f"🧮 {name}, посилання на твій калькулятор скинув тобі в особисті." if r.get("ok") else
                            f"{name}, не можу написати тобі в особисті: відкрий бота в лс, натисни Start і знову /calc.")
