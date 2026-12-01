@@ -205,7 +205,7 @@ class CommandServer:
             await self.zerorpc.command()
         elif (m := CALC_RE.match(text)) and self.hedge is not None:
             if await gate():
-                await self.hedge.command(bool(m.group(1)))
+                await self.hedge.command(uid, name, bool(m.group(1)))
         elif (m := PUSH_AFTER_RE.match(text)) and self.after is not None:
             if m.group(1) is None:
                 await self.after.command(None)
