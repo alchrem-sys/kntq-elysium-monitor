@@ -19,7 +19,9 @@ KYBER_HEADERS = {"x-client-id": "kntq-elysium-monitor"}
 # per KYBER_MIN_GAP_S, and after a 429 nobody calls Kyber until the cooldown
 # ends (retrying into a 429 only extends the ban).
 KYBER_MIN_GAP_S = 1.2
+KYBER_MAX_GAP_S = 6.0      # the gap widens on 429s up to this, and narrows back on successes
 KYBER_COOLDOWN_S = (5.0, 60.0)
+KYBER_PRESSURE_GAP_S = 2.0  # above this, secondary scans (MONTRA, LIQUIDV) slow right down
 
 
 async def _backoff(attempt: int) -> None:
@@ -37,6 +39,23 @@ class Markets:
         self._kyber_cool_until = 0.0
         self._kyber_cooldown = KYBER_COOLDOWN_S[0]
         self.kyber_429 = 0
+        self.kyber_gap = KYBER_MIN_GAP_S    # adaptive: whatever rate Kyber currently tolerates
+        self._429_logged = 0.0
+
+    @property
+    def kyber_pressure(self) -> bool:
+        """Kyber is pushing back: callers that are not the main KNTQ/HYPE quote should back off."""
+        return self.kyber_gap > KYBER_PRESSURE_GAP_S or time.monotonic() < self._kyber_cool_until
+
+    def _on_429(self, r: httpx.Response) -> None:
+        self.kyber_429 += 1
+        self.kyber_gap = min(self.kyber_gap * 1.5, KYBER_MAX_GAP_S)
+        now = time.monotonic()
+        if now - self._429_logged > 600:      # what Kyber says about the limit, every 10 min at most
+            self._429_logged = now
+            hdr = {k: v for k, v in r.headers.items()
+                   if "limit" in k.lower() or "retry" in k.lower() or k.lower().startswith("x-")}
+            log.warning("Kyber 429 (gap now %.1fs) headers=%s body=%s", self.kyber_gap, hdr, r.text[:160])
 
     async def _kyber_get(self, params: dict, soft: bool = False,
                          base: str = KYBER_BASE) -> httpx.Response | None:
@@ -50,21 +69,22 @@ class Markets:
                 return None
             if now < self._kyber_next:
                 await asyncio.sleep(self._kyber_next - now)
-            self._kyber_next = time.monotonic() + KYBER_MIN_GAP_S
+            self._kyber_next = time.monotonic() + self.kyber_gap
             self.kyber_requests += 1
             r = await self.http.get(f"{base}/routes", params=params, headers=KYBER_HEADERS)
             if r.status_code == 429 and soft:
-                self.kyber_429 += 1
+                self._on_429(r)
                 self._kyber_cool_until = time.monotonic() + KYBER_COOLDOWN_S[0]
                 return None
             if r.status_code == 429:
-                self.kyber_429 += 1
+                self._on_429(r)
                 self._kyber_cool_until = time.monotonic() + self._kyber_cooldown
                 log.warning("Kyber 429: cooling down %.0fs", self._kyber_cooldown)
                 self._kyber_cooldown = min(self._kyber_cooldown * 2, KYBER_COOLDOWN_S[1])
                 return None
             if r.is_success:
                 self._kyber_cooldown = KYBER_COOLDOWN_S[0]
+                self.kyber_gap = max(KYBER_MIN_GAP_S, self.kyber_gap * 0.97)
             return r
 
     # ---------- Elysium sell side ----------

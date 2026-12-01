@@ -45,7 +45,8 @@ MEXC_CONFIG = "https://api.mexc.com/api/v3/capital/config/getall"
 STATUS_S = 60.0
 MEXC_TAKER_PCT = 0.05
 POLL_S = 4.0
-ALERT_ONLY_POLL_S = 10.0   # no pin: alert-only pace, leaves Kyber room for KNTQ/HYPE
+ALERT_ONLY_POLL_S = 30.0   # no pin: alert-only pace, leaves Kyber room for KNTQ/HYPE
+PRESSURE_POLL_S = 60.0     # while Kyber pushes back (429s), secondary scans wait this long
 MAX_PAUSE_S = 30.0
 EDIT_S = 15.0
 FORCE_EDIT_S = 60.0
@@ -176,6 +177,8 @@ class DexMexcScan:
                     s = await self.round()
                     self._pause = max(POLL_S, self._pause * 0.85) if s else min(MAX_PAUSE_S, self._pause * 2)
                     wait = self._pause if self.rec.get("on") else max(self._pause, ALERT_ONLY_POLL_S)
+                    if getattr(self.markets, "kyber_pressure", False):
+                        wait = max(wait, PRESSURE_POLL_S)
                     if self.rec.get("on"):
                         await self._maybe_publish()
                 except Exception as exc:  # noqa: BLE001 - a bad round must not kill the loop

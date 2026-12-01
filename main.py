@@ -264,10 +264,10 @@ async def housekeeping(cfg: Config, rt, core: HyperCore, markets: Markets, store
             last_flush = now
         if now - last_heartbeat >= cfg.heartbeat_seconds:
             snap = _snapshot
-            log.info("heartbeat: spread=%s hype=%s poll=%.0fs kyber=%d (429: %d) hl=%d redis=%d",
+            log.info("heartbeat: spread=%s hype=%s poll=%.0fs kyber=%d (429: %d, gap %.1fs) hl=%d redis=%d",
                      f"{snap['spread']:+.2f}%" if "spread" in snap else "-",
                      snap.get("hype_logged", "-"), rt.spread_poll_seconds,
-                     markets.kyber_requests, markets.kyber_429, core.request_count, store.command_count)
+                     markets.kyber_requests, markets.kyber_429, markets.kyber_gap, core.request_count, store.command_count)
             last_heartbeat = now
         if await _sleep(30):
             break
