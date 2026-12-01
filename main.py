@@ -22,6 +22,7 @@ import asyncio
 import logging
 import signal
 import sys
+import os
 import time
 
 import httpx
@@ -54,7 +55,7 @@ from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -264,10 +265,12 @@ async def housekeeping(cfg: Config, rt, core: HyperCore, markets: Markets, store
             last_flush = now
         if now - last_heartbeat >= cfg.heartbeat_seconds:
             snap = _snapshot
-            log.info("heartbeat: spread=%s hype=%s poll=%.0fs kyber=%d (429: %d, gap %.1fs) hl=%d redis=%d",
+            log.info("heartbeat: spread=%s hype=%s poll=%.0fs kyber=%d (429: %d, gap %.1fs, proxy %s, proxy fails %d) hl=%d redis=%d",
                      f"{snap['spread']:+.2f}%" if "spread" in snap else "-",
                      snap.get("hype_logged", "-"), rt.spread_poll_seconds,
-                     markets.kyber_requests, markets.kyber_429, markets.kyber_gap, core.request_count, store.command_count)
+                     markets.kyber_requests, markets.kyber_429, markets.kyber_gap,
+                     "on" if markets.kyber_http is not None else "off", markets.proxy_fail,
+                     core.request_count, store.command_count)
             last_heartbeat = now
         if await _sleep(30):
             break
@@ -293,6 +296,21 @@ async def run() -> int:
 
         core = HyperCore(HYPERCORE_KNTQ_USDC, http)
         markets = Markets(cfg, http)
+        # Kyber limits per IP and Railway's egress IP can be shared with other Kyber users,
+        # so Kyber alone can go out through the owner's proxy (KYBER_PROXY_URL, same format
+        # as stg-bidder's WITHDRAW_PROXY_URL). Everything else stays direct.
+        kyber_proxy = os.environ.get("KYBER_PROXY_URL", "").strip()
+        kyber_http = None
+        if kyber_proxy:
+            try:
+                kyber_http = httpx.AsyncClient(timeout=cfg.http_timeout, limits=limits, proxy=kyber_proxy,
+                                               trust_env=False)
+                markets.kyber_http = kyber_http
+                log.info("Kyber goes through KYBER_PROXY_URL (set)")
+            except Exception as exc:  # noqa: BLE001 - a malformed URL must not stop the bot
+                log.error("KYBER_PROXY_URL unusable (%s); Kyber stays direct", type(exc).__name__)
+        else:
+            log.info("Kyber direct (KYBER_PROXY_URL not set)")
         tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, http, cfg.telegram_thread_id)
         rt = Runtime(cfg, store)
         # 2026-11-15, once: the owner asked for a Pushover alert above 1% on both KNTQ and HYPE.
@@ -386,6 +404,8 @@ async def run() -> int:
             log.error("Final flush failed: %s", exc)
         finally:
             await store.close()
+            if kyber_http is not None:
+                await kyber_http.aclose()
     return 0
 
 

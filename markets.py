@@ -40,6 +40,8 @@ class Markets:
         self._kyber_cooldown = KYBER_COOLDOWN_S[0]
         self.kyber_429 = 0
         self.kyber_gap = KYBER_MIN_GAP_S    # adaptive: whatever rate Kyber currently tolerates
+        self.kyber_http: httpx.AsyncClient | None = None   # set when KYBER_PROXY_URL is configured
+        self.proxy_fail = 0
         self._429_logged = 0.0
 
     @property
@@ -71,7 +73,7 @@ class Markets:
                 await asyncio.sleep(self._kyber_next - now)
             self._kyber_next = time.monotonic() + self.kyber_gap
             self.kyber_requests += 1
-            r = await self.http.get(f"{base}/routes", params=params, headers=KYBER_HEADERS)
+            r = await self._get(f"{base}/routes", params)
             if r.status_code == 429 and soft:
                 self._on_429(r)
                 self._kyber_cool_until = time.monotonic() + KYBER_COOLDOWN_S[0]
@@ -86,6 +88,21 @@ class Markets:
                 self._kyber_cooldown = KYBER_COOLDOWN_S[0]
                 self.kyber_gap = max(KYBER_MIN_GAP_S, self.kyber_gap * 0.97)
             return r
+
+    async def _get(self, url: str, params: dict) -> httpx.Response:
+        """Through the proxy when one is set; a proxy failure falls back to direct for that call."""
+        if self.kyber_http is not None:
+            try:
+                r = await self.kyber_http.get(url, params=params, headers=KYBER_HEADERS)
+                if r.status_code in (407, 502, 503) and "kyberswap" not in r.text[:400].lower():
+                    raise httpx.ProxyError(f"proxy answered {r.status_code}")
+                return r
+            except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                self.proxy_fail += 1
+                if self.proxy_fail <= 3 or self.proxy_fail % 100 == 0:
+                    log.warning("Kyber proxy failed (%s, #%d); this call goes direct", type(exc).__name__,
+                                self.proxy_fail)
+        return await self.http.get(url, params=params, headers=KYBER_HEADERS)
 
     # ---------- Elysium sell side ----------
 
