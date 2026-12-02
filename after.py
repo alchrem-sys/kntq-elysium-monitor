@@ -9,7 +9,7 @@ This is the hedge for moving KNTQ off Elysium (canonical bridge ~24 h): funding 
 hold, the bridge and the closing legs are not included.
 
 /push after 5    group message + Pushover when the spread holds 5% for 3 quotes in a row
-                 (again on every further +1%, Pushover at most once per 10 min, re-armed 0.5% under)
+                 (group again on every further +1%, Pushover at most once per 4 hours, re-armed 0.5% under)
 /push after off  disable; /push after shows the state
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ POLL_S = 10.0
 STALE_S = 60.0
 ESCALATION_PCT = 1.0
 CLEAR_MARGIN_PCT = 0.5
-PUSH_GAP_S = 600.0
+PUSH_GAP_S = 4 * 3600.0   # owner, 2026-12-02: Pushover for this spread at most once every 4 hours
 NAME = "Kyber Elysium → шорт After"
 
 
@@ -141,7 +141,7 @@ class AfterScan:
                     f"${s['size']:,.0f}: купівля Elysium {s['buy']:.5f} → шорт After {s['sell']:.5f}, "
                     f"≈ ${s['usd']:+,.2f}\n"
                     f"After бід {s['af_bid']:.5f} / аск {s['af_ask']:.5f} · без фандингу і бриджа"
-                    + ("" if loud else "\n🔇 без пуша: Pushover мовчить 10 хв після останнього"))
+                    + ("" if loud else "\n🔇 без пуша: Pushover по цьому спреду не частіше раз на 4 год"))
             await self.tg.send(text, [[{"text": "Kyber KNTQ (Elysium)", "url": KYBER_URL},
                                        {"text": "Aftermath KNTQ", "url": AFTER_URL}]])
             if loud and self.push is not None:
@@ -180,5 +180,5 @@ class AfterScan:
         self.store.update("after", pct=pct, at=None)
         await self.tg.send(f"🔀 Алерт KNTQ: купівля на Elysium (Kyber) і шорт на Aftermath від <b>{pct:g}%</b>, "
                            f"3 котирування підряд: повідомлення сюди і Pushover (далі на кожні +{ESCALATION_PCT:g}%, "
-                           "пуш не частіше раз на 10 хв).")
+                           "Pushover не частіше раз на 4 год).")
         return True
