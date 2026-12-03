@@ -72,30 +72,49 @@ a{color:inherit}
 <dt>Додаткові витрати</dt><dd id="p_extra">-</dd>
 <dt>Pushover</dt><dd id="p_push">-</dd></dl></div>
 
+<div class="card"><h2>Pushover</h2>
+<form id="fa">
+<label class="full">Pushover User Key<input id="pushover_key" autocomplete="off" spellcheck="false" placeholder="30 символів з pushover.net"></label>
+<div class="full hint">Ключ на pushover.net після входу, зверху справа «Your User Key». Порожнє поле: ключ не міняється; «-» щоб видалити.</div>
+<label>Тейк: PnL від $<input id="tp_usd" inputmode="decimal" placeholder="вимкнено"></label>
+<label>Стоп: PnL мінус $<input id="sl_usd" inputmode="decimal" placeholder="вимкнено"></label>
+<label class="full">Фандинг: шорт платить від $ на добу<input id="fund_usd" inputmode="decimal" placeholder="вимкнено"></label>
+<div class="full hint">Щоб вимкнути пуш, зітри поле і збережи.</div>
+<div class="full row"><button type="submit">Зберегти пуші</button><button type="button" class="ghost" id="test">Тест Pushover</button></div>
+</form>
+<div class="msg" id="msg_a"></div>
+</div>
+
 <div class="card"><h2>Моя позиція</h2>
-<form id="f">
+<form id="fp">
 <label>Куплено KNTQ<input id="spot_qty" inputmode="decimal" required></label>
 <label>Витрачено USDC<input id="spot_cost" inputmode="decimal" required></label>
 <label>Шорт KNTQ<input id="short_qty" inputmode="decimal" required></label>
 <label>Вхід шорта (ціна)<input id="short_entry" inputmode="decimal" required></label>
 <label class="full">Де продаю KNTQ
-<select id="venue"><option value="hyperevm">Kyber HyperEVM (після бриджа)</option><option value="hl">HL спот (біди)</option><option value="elysium">Kyber Elysium (без бриджа)</option></select></label>
+<select id="venue"><option value="elysium">Kyber Elysium (без бриджа)</option><option value="hyperevm">Kyber HyperEVM (після бриджа)</option><option value="hl">HL спот (біди)</option></select></label>
 <label class="full">Фандинг, газ, бридж, вже сплачене $<input id="extra" inputmode="decimal" placeholder="0"></label>
-<fieldset><legend>Pushover</legend>
-<label>Тейк: PnL від $<input id="tp_usd" inputmode="decimal" placeholder="вимкнено"></label>
-<label>Стоп: PnL мінус $<input id="sl_usd" inputmode="decimal" placeholder="вимкнено"></label>
-<label class="full">Фандинг: шорт платить від $ на добу<input id="fund_usd" inputmode="decimal" placeholder="вимкнено"></label>
-<label class="full">Pushover User Key<input id="pushover_key" autocomplete="off" spellcheck="false" placeholder="30 символів з pushover.net"></label>
-<div class="full hint" id="pkhint">Ключ береш на pushover.net після входу, зверху справа «Your User Key». Порожнє поле: залишається старий ключ; «-» щоб видалити.</div>
-</fieldset>
-<div class="full row"><button type="submit">Зберегти</button><button type="button" class="ghost" id="test">Тест Pushover</button></div>
+<div class="full hint" id="dirty_p">Будь-яке поле можна змінити і зберегти.</div>
+<div class="full row"><button type="submit">Зберегти позицію</button><button type="button" class="ghost" id="reset_p">Скасувати зміни</button></div>
 </form>
-<div class="msg" id="msg"></div>
+<div class="msg" id="msg_p"></div>
 </div>
 
-<p class="note">Продаж спота по живому котируванню Kyber (або бідах HL), відкуп шорта по асках Aftermath з тейкером 0.045% на вході й виході. Фандинг, який уже сплачено, Aftermath сайту не віддає: впиши його в «вже сплачене». Пуші: тейк і стоп коли PnL тримається 3 котирування підряд, потім на кожні $25 далі; фандинг коли шорт платить більше порогу. Кожен вид не частіше раз на 10 хв. <a href="https://aftermath.finance/perpetuals/KNTQ-USDC" target="_blank" rel="noopener">Aftermath KNTQ</a></p>
+<div class="card"><h2>Долив</h2>
+<form id="fd">
+<label>Докупив KNTQ<input id="add_qty" inputmode="decimal" placeholder="0"></label>
+<label>За USDC<input id="add_cost" inputmode="decimal" placeholder="0"></label>
+<label>Додав шорт KNTQ<input id="add_short" inputmode="decimal" placeholder="0"></label>
+<label>По ціні<input id="add_px" inputmode="decimal" placeholder="0"></label>
+<div class="full hint">Додасться до позиції, середній вхід шорта перерахується сам. Можна тільки спот або тільки шорт.</div>
+<div class="full row"><button type="submit">Додати до позиції</button></div>
+</form>
+<div class="msg" id="msg_d"></div>
 </div>
-<div class="gate" id="gate" hidden>Відкрий своє посилання з бота: напиши <b>/calc</b> у групі, бот скине його тобі в особисті. Кожен бачить тільки свою позицію.</div>
+
+<p class="note">Продаж спота по живому котируванню Kyber (або бідах HL), відкуп шорта по асках Aftermath з тейкером 0.045% на вході й виході. Фандинг, який уже сплачено, Aftermath сайту не віддає: впиши його в «вже сплачене». Пуші: тейк і стоп коли PnL тримається 3 котирування підряд, потім на кожні $25 далі; фандинг коли шорт платить більше порогу. Кожен вид не частіше раз на 10 хв. Поки сторінка відкрита, ціна оновлюється кожні ~10 с, закрита з пушами раз на ~30 с. <a href="https://aftermath.finance/perpetuals/KNTQ-USDC" target="_blank" rel="noopener">Aftermath KNTQ</a></p>
+</div>
+<div class="gate" id="gate" hidden>Відкрий своє посилання з бота: напиши боту в особисті <b>/calc</b>, він скине посилання туди ж. Кожен бачить тільки свою позицію.</div>
 </main>
 <script>
 {
@@ -104,18 +123,23 @@ const K=new URLSearchParams(location.search).get('k')||'';
 const n=(v,d=2)=>v==null||isNaN(v)?'-':Number(v).toLocaleString('uk-UA',{minimumFractionDigits:d,maximumFractionDigits:d});
 const usd=v=>v==null?'-':(v>=0?'+':'−')+'$'+n(Math.abs(v));
 const cls=(el,v)=>{el.classList.remove('up','down');if(v!=null)el.classList.add(v>=0?'up':'down')};
-const F=['spot_qty','spot_cost','short_qty','short_entry','extra','tp_usd','sl_usd','fund_usd'];
-let filled=false;
-function setForm(p){
- if(filled)return;filled=true;
- for(const f of F)$(f).value=p[f]==null||(f==='extra'&&!p[f])?'':p[f];
- $('venue').value=p.venue||'hyperevm';$('pushover_key').value='';
+const PF=['spot_qty','spot_cost','short_qty','short_entry','extra'],AF=['tp_usd','sl_usd','fund_usd'];
+const dirty={fp:false,fa:false};let last=null;
+const busy=id=>dirty[id]||$(id).contains(document.activeElement);
+const v=x=>x==null||x===''?'':String(x);
+function fillPos(p,force){
+ if(!force&&busy('fp'))return;
+ for(const f of PF)$(f).value=f==='extra'&&!p[f]?'':v(p[f]);
+ $('venue').value=p.venue||'elysium';dirty.fp=false;$('dirty_p').textContent='Будь-яке поле можна змінити і зберегти.';
 }
-function draw(d){
- const p=d.pos||{},l=d.live||{};setForm(p);
+function fillAlerts(p,force){if(!force&&busy('fa'))return;for(const f of AF)$(f).value=v(p[f]);$('pushover_key').value='';dirty.fa=false}
+for(const id of ['fp','fa'])$(id).addEventListener('input',()=>{dirty[id]=true;if(id==='fp')$('dirty_p').textContent='Є незбережені зміни.'});
+$('reset_p').onclick=()=>{if(last)fillPos(last.pos||{},true)};
+function draw(d,force){
+ last=d;const p=d.pos||{},l=d.live||{};fillPos(p,force);fillAlerts(p,force);
  $('app').hidden=false;$('gate').hidden=true;
  const age=l.ts?Math.round(d.now-l.ts):null;
- $('stamp').textContent=(d.name?d.name+' · ':'')+(l.ts?`оновлено ${age} с тому · продаж через ${l.venue}`+(age>40?' · ⚠️ старе котирування':''):(p.spot_qty?'чекаю перше котирування…':'впиши свою позицію внизу'));
+ $('stamp').textContent=(d.name?d.name+' · ':'')+(l.ts?`оновлено ${age} с тому · продаж через ${l.venue}`+(age>60?' · ⚠️ старе котирування':''):(p.spot_qty?'чекаю перше котирування…':'впиши свою позицію внизу'));
  $('pnl').textContent=l.pnl!=null?usd(l.pnl):'-';cls($('pnl'),l.pnl);
  $('pnlpct').textContent=l.pnl!=null?`${l.pnl_pct>=0?'+':''}${n(l.pnl_pct)}% від ${n(p.spot_cost)} USDC · якщо закрити все зараз`:(l.spot_err||l.short_err||'PnL якщо закрити все зараз');
  $('s_in').textContent=p.spot_qty?`${n(p.spot_qty)} KNTQ по ${n(p.spot_cost/p.spot_qty,5)}`:'-';
@@ -140,18 +164,23 @@ async function load(){
  if(!K){$('stamp').textContent='';$('gate').hidden=false;return}
  try{const r=await fetch('/api/state?k='+encodeURIComponent(K),{cache:'no-store'});const d=await r.json();
   if(!r.ok){$('stamp').textContent=d.error==='bad key'?'Ключ у посиланні не підходить (міг змінитись): візьми нове через /calc':'Помилка '+r.status;$('gate').hidden=false;$('app').hidden=true;return}
-  draw(d)}catch(e){$('stamp').textContent='Немає зв\'язку з ботом, пробую ще…'}
+  draw(d,false)}catch(e){$('stamp').textContent='Немає зв\'язку з ботом, пробую ще…'}
 }
-$('f').onsubmit=async e=>{e.preventDefault();const b={};
- for(const f of F)b[f]=$(f).value.trim();
- b.venue=$('venue').value;b.pushover_key=$('pushover_key').value.trim();
- $('msg').className='msg';$('msg').textContent='Зберігаю…';
- try{const r=await fetch('/api/position?k='+encodeURIComponent(K),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const d=await r.json();
-  $('msg').className='msg'+(r.ok?'':' err');$('msg').textContent=r.ok?'Збережено':(d.error==='bad key'?'Ключ не підходить, візьми посилання через /calc':(d.error||'Помилка'));if(r.ok){filled=false;draw(d)}}
- catch(e){$('msg').className='msg err';$('msg').textContent='Не зберіглось, нема зв\'язку'}
-};
-$('test').onclick=async()=>{try{const r=await fetch('/api/testpush?k='+encodeURIComponent(K),{method:'POST'});const d=await r.json();
- $('msg').className='msg'+(d.ok?'':' err');$('msg').textContent=d.ok?'Тестовий пуш відправлено':'Пуш не пішов: впиши Pushover User Key і збережи'}catch(e){}};
+async function post(path,body,msgId,okText,after){
+ const m=$(msgId);m.className='msg';m.textContent='Зберігаю…';
+ try{const r=await fetch(path+'?k='+encodeURIComponent(K),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();
+  m.className='msg'+(r.ok?'':' err');m.textContent=r.ok?okText:(d.error==='bad key'?'Ключ не підходить, візьми посилання через /calc':(d.error||'Помилка'));
+  if(r.ok){after&&after();draw(d,true)}}
+ catch(e){m.className='msg err';m.textContent='Не зберіглось, нема зв\'язку'}
+}
+$('fp').onsubmit=e=>{e.preventDefault();const b={};for(const f of PF)b[f]=$(f).value.trim();b.venue=$('venue').value;
+ dirty.fp=false;post('/api/position',b,'msg_p','Позицію збережено')};
+$('fa').onsubmit=e=>{e.preventDefault();const b={pushover_key:$('pushover_key').value.trim()};for(const f of AF)b[f]=$(f).value.trim();
+ dirty.fa=false;post('/api/alerts',b,'msg_a','Пуші збережено')};
+$('fd').onsubmit=e=>{e.preventDefault();const b={};for(const f of ['add_qty','add_cost','add_short','add_px'])b[f]=$(f).value.trim();
+ post('/api/add',b,'msg_d','Долив додано',()=>{for(const f in b)$(f).value=''})};
+$('test').onclick=async()=>{const m=$('msg_a');try{const r=await fetch('/api/testpush?k='+encodeURIComponent(K),{method:'POST'});const d=await r.json();
+ m.className='msg'+(d.ok?'':' err');m.textContent=d.ok?'Тестовий пуш відправлено':'Пуш не пішов: впиши Pushover User Key і збережи'}catch(e){}};
 load();setInterval(load,4000);
 }
 </script>

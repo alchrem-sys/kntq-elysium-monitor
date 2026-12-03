@@ -204,9 +204,10 @@ class CommandServer:
         elif ZERORPC_RE.match(text) and self.zerorpc is not None:
             await self.zerorpc.command()
         elif (m := CALC_RE.match(text)) and self.hedge is not None:
-            if await gate():
-                await self.hedge.command(uid, name, bool(m.group(1)),
-                                         private=(msg.get("chat") or {}).get("type") == "private")
+            # open to everyone: each person only ever sees their own position
+            log.info("cmd /calc from %s (%s)", uid, name)
+            await self.hedge.command(uid, name, bool(m.group(1)),
+                                     private=(msg.get("chat") or {}).get("type") == "private")
         elif (m := PUSH_AFTER_RE.match(text)) and self.after is not None:
             if m.group(1) is None:
                 await self.after.command(None)

@@ -48,13 +48,14 @@ from confirm import Confirm, CONFIRM_TICKS
 from dexmexc import SPECS, DexMexcScan
 from zerorpc import ZeroRpcWatch
 from after import AfterScan
+from hedge import HedgeCalc
 from bridgewatch import BridgeWatch
 from dex import DexScan
 from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.23.1"
+VERSION = "1.24.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -299,7 +300,7 @@ async def run() -> int:
         pin.dex = dex
         after = AfterScan(cfg, markets, http, store, tg, push, lambda: pin.size if pin.on else cfg.notional_usd)
         pin.extra.append(after)
-        # hedge calculator page (hedge.py) is off for now at the owner's request (2026-12-01)
+        hedge = HedgeCalc(cfg, markets, core, after, store, tg, _push)
         hype.on_quote = pin.kick
         dex.on_quote = pin.kick
         base = BaseScan(cfg, markets, core, store, tg, _push)
@@ -307,13 +308,14 @@ async def run() -> int:
         zerorpc = ZeroRpcWatch(store, tg, http, push)
         dexmexc = [DexMexcScan(sp, cfg, markets, http, store, tg, _push) for sp in SPECS]
         commands = CommandServer(cfg, http, markets, store, rt, tg, snapshot, _push, whales, pin, hype, dex, base,
-                                 bridge, dexmexc, zerorpc, after)
+                                 bridge, dexmexc, zerorpc, after, hedge)
 
         await tg.send(
             f"▶️ <b>Монітор KNTQ Elysium</b>  v{VERSION}\n"
             f"Спред KNTQ і HYPE з HL в Elysium, пули виходу більше не скануються\n\n"
             f"<code>/only 1</code> — алерт по спреду KNTQ (пуш раз на годину)\n"
             f"<code>/push after 5</code> — алерт: купівля KNTQ на Elysium (Kyber) + шорт Aftermath від 5%\n"
+            f"<code>/calc</code> — калькулятор PnL хеджа Elysium → Aftermath, кожен пише боту в особисті\n"
             f"<code>/pushover USER_KEY</code> — свій Pushover, краще в лс боту (кожен свій)\n"
             f"<code>/allow</code> у відповідь на повідомлення — дати доступ другу\n"
             f"<code>/myid</code> — показати свій ID\n"
@@ -353,6 +355,7 @@ async def run() -> int:
             asyncio.create_task(bridge.run(_stop)),
             asyncio.create_task(zerorpc.run(_stop)),
             asyncio.create_task(after.run(_stop)),
+            asyncio.create_task(hedge.run(_stop)),
             *(asyncio.create_task(x.run(_stop)) for x in dexmexc),
         ]
         await _stop.wait()

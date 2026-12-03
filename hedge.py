@@ -1,7 +1,8 @@
 """Live PnL of an Elysium -> Aftermath KNTQ hedge, per person, as a web page served by the bot.
 
-Each approved person gets their own link from /calc (sent to their private chat): their own
-position, alerts and Pushover key. The position: KNTQ bought on Elysium (quantity + USDC
+Anyone who writes /calc to the bot gets their own link (sent to their private chat): their
+own position, alerts and Pushover key. Every field can be changed on the page at any time,
+and a top-up (more KNTQ bought, more short opened) is folded into the averages. The position: KNTQ bought on Elysium (quantity + USDC
 spent), the Aftermath short (quantity + average entry), where the KNTQ will be sold, extra
 costs typed in by hand. Every ~8 s the bot prices closing it all right now:
 
@@ -39,20 +40,28 @@ from confirm import Confirm
 
 log = logging.getLogger("hedge")
 
-CALC_RE = re.compile(r"^/calc(?:@\S+)?(?:\s+(new))?\s*$", re.I)
+CALC_RE = re.compile(r"^/calc(?:@\S+)?(?:\s+(new)|\s+\S+)?\s*$", re.I)
 OWNER = "868931721"
 POLL_S = 8.0
 STEP_USD = 25.0
 PUSH_GAP_S = 600.0
 FUND_S = 60.0
 AFTER_MARKETS = "https://aftermath.finance/api/perpetuals/markets"
-VENUES = {"hyperevm": "Kyber HyperEVM", "elysium": "Kyber Elysium", "hl": "HL спот"}
+VENUES = {"elysium": "Kyber Elysium", "hyperevm": "Kyber HyperEVM", "hl": "HL спот"}
+DEFAULT_VENUE = "elysium"
+MAX_USERS = 200
+VIEW_S = 120.0       # a page polled within this long counts as open
+QUOTE_OPEN_S = 10.0  # re-price an open page this often
+QUOTE_ALERT_S = 30.0  # re-price a closed page that has alerts set this often (Kyber budget)
 PAGE = Path(__file__).with_name("hedge_page.html")
 POS_FIELDS = ("spot_qty", "spot_cost", "short_qty", "short_entry")
-OPT_FIELDS = ("extra", "tp_usd", "sl_usd", "fund_usd")
+ALERT_FIELDS = ("tp_usd", "sl_usd", "fund_usd")
 # What the owner had on 2026-12-01 04:40 (from his screenshots).
 OWNER_START = {"spot_qty": 10521.4634, "spot_cost": 2715.0, "short_qty": 10520.99991, "short_entry": 0.27350,
                "venue": "hyperevm", "extra": 0.0}
+# His position on 2026-12-03 01:35 (screenshots): 7 Elysium buys, Aftermath short averaged.
+OWNER_1203 = {"spot_qty": 11243.923931, "spot_cost": 2510.0, "short_qty": 11249.99996, "short_entry": 0.23861,
+              "venue": "elysium", "extra": 0.0}
 
 
 def _num(v) -> float | None:
@@ -70,6 +79,8 @@ class HedgeCalc:
         self._fund_at = 0.0
         self._conf: dict[str, Confirm] = {}
         self._runner: web.AppRunner | None = None
+        self._seen: dict[str, float] = {}
+        self._quoted: dict[str, float] = {}
         self._migrate()
 
     # ---------- storage ----------
@@ -92,14 +103,20 @@ class HedgeCalc:
         return u
 
     def _migrate(self) -> None:
-        """v1.21 kept one key and one position at the top level: they become the owner's."""
+        """v1.21 kept one key and one position at the top level: they become the owner's.
+        2026-12-03, once: the owner's position becomes the one he has now."""
         r = self.rec
         if "users" in r or not (r.get("key") or r.get("pos")):
             if OWNER not in self.users():
                 self.save_user(OWNER, pos=dict(OWNER_START))
-            return
-        self.store.update("hedge", users={OWNER: {"key": r.get("key"), "pos": {**OWNER_START, **(r.get("pos") or {})}}},
-                          key=None, pos=None, at=None, pushed=None)
+        else:
+            self.store.update("hedge", users={OWNER: {"key": r.get("key"),
+                                                      "pos": {**OWNER_START, **(r.get("pos") or {})}}},
+                              key=None, pos=None, at=None, pushed=None)
+        if not self.rec.get("owner_1203"):
+            old = self.user(OWNER).get("pos") or {}
+            self.save_user(OWNER, pos={**OWNER_1203, **{f: old.get(f) for f in ALERT_FIELDS}}, alerts={})
+            self.store.update("hedge", owner_1203=True)
 
     def key_for(self, uid: str, new: bool = False) -> str:
         u = self.user(uid)
@@ -150,7 +167,7 @@ class HedgeCalc:
         if min(sq, cost, hq, entry) <= 0:
             return None
         fee = AFTER_TAKER_PCT / 100.0
-        venue = pos.get("venue") if pos.get("venue") in VENUES else "hyperevm"
+        venue = pos.get("venue") if pos.get("venue") in VENUES else DEFAULT_VENUE
         out: dict = {"ts": time.time(), "venue": VENUES[venue], "buy_px": cost / sq,
                      "entry_spread": (entry / (cost / sq) - 1) * 100, "mismatch": sq - hq}
         if ob:
@@ -194,12 +211,27 @@ class HedgeCalc:
         if self._runner:
             await self._runner.cleanup()
 
+    def _due(self, uid: str, u: dict, now: float) -> bool:
+        """Who gets priced this round. Each Kyber quote counts against one shared rate limit,
+        so a closed page with no alerts is not priced at all."""
+        pos = u.get("pos") or {}
+        if any(pos.get(f) in (None, "") for f in POS_FIELDS):
+            return False
+        open_ = now - self._seen.get(uid, -1e9) < VIEW_S
+        alerts = any(pos.get(f) is not None for f in ALERT_FIELDS)
+        if not open_ and not alerts:
+            return False
+        gap = QUOTE_OPEN_S if open_ else QUOTE_ALERT_S
+        return now - self._quoted.get(uid, -1e9) >= gap
+
     async def round(self) -> None:
-        users = {uid: u for uid, u in self.users().items() if u.get("pos")}
+        now = time.monotonic()
+        users = {uid: u for uid, u in self.users().items() if self._due(uid, u, now)}
         if not users:
             return
         ob, _ = await asyncio.gather(self.after.book(), self._funding())
         for uid, u in users.items():
+            self._quoted[uid] = time.monotonic()
             live = await self.price(u["pos"], ob)
             if not live:
                 continue
@@ -268,13 +300,18 @@ class HedgeCalc:
     # ---------- web ----------
 
     def _who(self, request: web.Request) -> str | None:
-        return self.uid_by_key(request.query.get("k", ""))
+        uid = self.uid_by_key(request.query.get("k", ""))
+        if uid:
+            self._seen[uid] = time.monotonic()
+        return uid
 
     async def serve(self) -> None:
         app = web.Application(client_max_size=16 * 1024)
         app.router.add_get("/", self._page)
         app.router.add_get("/api/state", self._state)
         app.router.add_post("/api/position", self._save)
+        app.router.add_post("/api/add", self._add)
+        app.router.add_post("/api/alerts", self._alerts_save)
         app.router.add_post("/api/testpush", self._testpush)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
@@ -301,41 +338,101 @@ class HedgeCalc:
             return web.json_response({"error": "bad key"}, status=403)
         return web.json_response(self._public(uid))
 
-    async def _save(self, request: web.Request) -> web.Response:
-        uid = self._who(request)
-        if not uid:
-            return web.json_response({"error": "bad key"}, status=403)
-        try:
-            b = await request.json()
-            pos = {f: _num(b.get(f)) for f in POS_FIELDS}
-            if any(v is None or v <= 0 for v in pos.values()):
-                raise ValueError("position")
-            pos["venue"] = b.get("venue") if b.get("venue") in VENUES else "hyperevm"
-            for f in OPT_FIELDS:
-                v = _num(b.get(f))
-                pos[f] = (v or 0.0) if f == "extra" else (abs(v) if v is not None else None)
-        except (ValueError, TypeError, json.JSONDecodeError):
-            return web.json_response({"error": "перевір цифри: кількість, USDC і ціна мають бути більше 0"}, status=400)
-        kw: dict = {"pos": pos, "alerts": {}}
-        key = str(b.get("pushover_key") or "").strip()
-        if key == "-":
-            kw["pushover"] = None
-        elif key:
-            if not re.fullmatch(r"[A-Za-z0-9]{30}", key):
-                return web.json_response({"error": "Pushover User Key це 30 латинських літер і цифр"}, status=400)
-            if self.push is not None:
-                ok, why = await self.push.validate(key)
-                if not ok:
-                    return web.json_response({"error": f"Pushover не прийняв ключ: {why}"}, status=400)
-            kw["pushover"] = key
-        self.save_user(uid, **kw)
+    @staticmethod
+    def _err(text: str) -> web.Response:
+        return web.json_response({"error": text}, status=400)
+
+    async def _reprice(self, uid: str) -> None:
+        pos = self.user(uid).get("pos") or {}
         self._conf.pop(uid, None)
-        await self.store.save_settings()
         ob = await self.after.book()
         await self._funding()
         live = await self.price(pos, ob)
         if live:
             self.live[uid] = live
+            self._quoted[uid] = time.monotonic()
+        else:
+            self.live.pop(uid, None)
+
+    async def _save(self, request: web.Request) -> web.Response:
+        """The position card: any field can be changed at any time; alerts are kept."""
+        uid = self._who(request)
+        if not uid:
+            return web.json_response({"error": "bad key"}, status=403)
+        try:
+            b = await request.json()
+            new = {f: _num(b.get(f)) for f in POS_FIELDS}
+            if any(v is None or v <= 0 for v in new.values()):
+                raise ValueError("position")
+            new["extra"] = _num(b.get("extra")) or 0.0
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return self._err("перевір цифри: кількість, USDC і ціна мають бути більше 0")
+        new["venue"] = b.get("venue") if b.get("venue") in VENUES else DEFAULT_VENUE
+        old = self.user(uid).get("pos") or {}
+        self.save_user(uid, pos={**old, **new}, alerts={})
+        await self.store.save_settings()
+        await self._reprice(uid)
+        return web.json_response({"ok": True, **self._public(uid)})
+
+    async def _add(self, request: web.Request) -> web.Response:
+        """A top-up: KNTQ bought for USDC and/or more short at a price, folded into the averages."""
+        uid = self._who(request)
+        if not uid:
+            return web.json_response({"error": "bad key"}, status=403)
+        pos = dict(self.user(uid).get("pos") or {})
+        if any(pos.get(f) in (None, "") for f in POS_FIELDS):
+            return self._err("спершу збережи позицію, тоді додавай долив")
+        try:
+            b = await request.json()
+            aq, ac, sq, sp = (_num(b.get(f)) for f in ("add_qty", "add_cost", "add_short", "add_px"))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return self._err("перевір цифри доливу")
+        spot, short = (aq, ac) != (None, None), (sq, sp) != (None, None)
+        if not spot and not short:
+            return self._err("впиши докупку (KNTQ і USDC) або шорт (KNTQ і ціну)")
+        if spot and not (aq and ac and aq > 0 and ac > 0):
+            return self._err("докупка: потрібні і KNTQ, і USDC, більше 0")
+        if short and not (sq and sp and sq > 0 and sp > 0):
+            return self._err("шорт: потрібні і кількість, і ціна входу, більше 0")
+        if spot:
+            pos["spot_qty"] = round(float(pos["spot_qty"]) + aq, 8)
+            pos["spot_cost"] = round(float(pos["spot_cost"]) + ac, 6)
+        if short:
+            q0, e0 = float(pos["short_qty"]), float(pos["short_entry"])
+            pos["short_qty"] = round(q0 + sq, 8)
+            pos["short_entry"] = round((q0 * e0 + sq * sp) / (q0 + sq), 8)
+        self.save_user(uid, pos=pos, alerts={})
+        await self.store.save_settings()
+        await self._reprice(uid)
+        return web.json_response({"ok": True, **self._public(uid)})
+
+    async def _alerts_save(self, request: web.Request) -> web.Response:
+        """The Pushover card: key and thresholds, no position needed."""
+        uid = self._who(request)
+        if not uid:
+            return web.json_response({"error": "bad key"}, status=403)
+        try:
+            b = await request.json()
+            th = {f: _num(b.get(f)) for f in ALERT_FIELDS}
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return self._err("перевір цифри пушів")
+        th = {f: (abs(v) if v else None) for f, v in th.items()}
+        kw: dict = {}
+        key = str(b.get("pushover_key") or "").strip()
+        if key == "-":
+            kw["pushover"] = None
+        elif key:
+            if not re.fullmatch(r"[A-Za-z0-9]{30}", key):
+                return self._err("Pushover User Key це 30 латинських літер і цифр")
+            if self.push is not None:
+                ok, why = await self.push.validate(key)
+                if not ok:
+                    return self._err(f"Pushover не прийняв ключ: {why}")
+            kw["pushover"] = key
+        pos = {**(self.user(uid).get("pos") or {}), **th}
+        self.save_user(uid, pos=pos, alerts={}, **kw)
+        self._conf.pop(uid, None)
+        await self.store.save_settings()
         return web.json_response({"ok": True, **self._public(uid)})
 
     async def _testpush(self, request: web.Request) -> web.Response:
@@ -348,22 +445,27 @@ class HedgeCalc:
     # ---------- /calc ----------
 
     async def command(self, uid: str, name: str, new: bool, private: bool = False) -> None:
+        """/calc works in the private chat with the bot only; the link goes back there and the
+        group (and its topic) never hears about it. /calc in the group is ignored."""
+        if not private:
+            log.info("/calc from %s in the group: ignored (private chat only)", uid)
+            return
         dom = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
         if not dom:
-            await self.tg.send("Калькулятор хеджа запущений, але в сервісу ще нема публічного домену Railway.")
+            await self.tg.call("sendMessage", chat_id=uid, text="Калькулятор тимчасово без адреси, спробуй пізніше.")
+            log.warning("/calc: no RAILWAY_PUBLIC_DOMAIN")
+            return
+        if uid not in self.users() and len(self.users()) >= MAX_USERS:
+            await self.tg.call("sendMessage", chat_id=uid, text="Калькулятор зараз заповнений, напиши власнику бота.")
             return
         key = self.key_for(uid, new)
         self.save_user(uid, name=name)
         await self.store.save_settings()
-        # the link carries the key: it goes to the person's private chat, never to the group
         r = await self.tg.call("sendMessage", chat_id=uid, disable_web_page_preview=True, parse_mode="HTML",
                                text=f"🧮 Твій калькулятор хеджа Elysium → Aftermath:\n"
                                     f"https://{dom}/?k={key}\n"
-                                    "Розрахунки і пуші тільки твої. Посилання нікому не кидай; "
+                                    "Розрахунки і пуші тільки твої, всі цифри можна міняти на сайті. "
+                                    "Посилання нікому не кидай; "
                                     "<code>/calc new</code> — новий ключ, старе посилання перестане працювати.")
         if not r.get("ok"):
             log.warning("calc link to %s failed: %s", uid, r.get("description"))
-        if private and r.get("ok"):
-            return            # asked in the private chat: the link is the answer, the group hears nothing
-        await self.tg.send(f"🧮 {name}, посилання на твій калькулятор скинув тобі в особисті." if r.get("ok") else
-                           f"{name}, не можу написати тобі в особисті: відкрий бота в лс, натисни Start і знову /calc.")
