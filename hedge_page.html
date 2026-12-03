@@ -63,8 +63,10 @@ a{color:inherit}
 
 <div class="card"><h2>Фандинг Aftermath</h2><dl>
 <dt>Ставка за 8 год</dt><dd id="f_rate">-</dd>
-<dt>Для твого шорта за добу</dt><dd id="f_day">-</dd>
-<dt>Наступне нарахування</dt><dd id="f_next">-</dd></dl></div>
+<dt>Прогноз за добу</dt><dd id="f_day">-</dd>
+<dt>Наступне нарахування</dt><dd id="f_next">-</dd>
+<dt>Вже нараховано (в PnL)</dt><dd id="f_paid">-</dd></dl>
+<div class="hint">У PnL йде тільки фандинг, який Aftermath вже зняв на тіках. «За добу» це прогноз по поточній ставці, в PnL його нема.</div></div>
 
 <div class="card"><h2>Позиція</h2><dl>
 <dt>Спред на вході</dt><dd id="p_spread">-</dd>
@@ -93,7 +95,9 @@ a{color:inherit}
 <label>Вхід шорта (ціна)<input id="short_entry" inputmode="decimal" required></label>
 <label class="full">Де продаю KNTQ
 <select id="venue"><option value="elysium">Kyber Elysium (без бриджа)</option><option value="hyperevm">Kyber HyperEVM (після бриджа)</option><option value="hl">HL спот (біди)</option></select></label>
-<label class="full">Фандинг, газ, бридж, вже сплачене $<input id="extra" inputmode="decimal" placeholder="0"></label>
+<label>Фандинг нараховано $<input id="fund_paid" inputmode="decimal" placeholder="0"></label>
+<label>Газ, бридж, інше $<input id="extra" inputmode="decimal" placeholder="0"></label>
+<div class="full hint">Фандинг рахується сам на кожному тіку Aftermath (плюс: ти заплатив, мінус: отримав). Можна виправити вручну; 0 для нової позиції.</div>
 <div class="full hint" id="dirty_p">Будь-яке поле можна змінити і зберегти.</div>
 <div class="full row"><button type="submit">Зберегти позицію</button><button type="button" class="ghost" id="reset_p">Скасувати зміни</button></div>
 </form>
@@ -112,7 +116,7 @@ a{color:inherit}
 <div class="msg" id="msg_d"></div>
 </div>
 
-<p class="note">Продаж спота по живому котируванню Kyber (або бідах HL), відкуп шорта по асках Aftermath з тейкером 0.045% на вході й виході. Фандинг, який уже сплачено, Aftermath сайту не віддає: впиши його в «вже сплачене». Пуші: тейк і стоп коли PnL тримається 3 котирування підряд, потім на кожні $25 далі; фандинг коли шорт платить більше порогу. Кожен вид не частіше раз на 10 хв. Поки сторінка відкрита, ціна оновлюється кожні ~10 с, закрита з пушами раз на ~30 с. <a href="https://aftermath.finance/perpetuals/KNTQ-USDC" target="_blank" rel="noopener">Aftermath KNTQ</a></p>
+<p class="note">Продаж спота по живому котируванню Kyber (або бідах HL), відкуп шорта по асках Aftermath з тейкером 0.045% на вході й виході. Фандинг додається в PnL на кожному нарахуванні Aftermath по ставці перед тіком і ціні шорта в цей момент; якщо бот був вимкнений під час тіку, виправ суму вручну. Пуші: тейк і стоп коли PnL тримається 3 котирування підряд, потім на кожні $25 далі; фандинг коли шорт платить більше порогу. Кожен вид не частіше раз на 10 хв. Поки сторінка відкрита, ціна оновлюється кожні ~10 с, закрита з пушами раз на ~30 с. <a href="https://aftermath.finance/perpetuals/KNTQ-USDC" target="_blank" rel="noopener">Aftermath KNTQ</a></p>
 </div>
 <div class="gate" id="gate" hidden>Відкрий своє посилання з бота: напиши боту в особисті <b>/calc</b>, він скине посилання туди ж. Кожен бачить тільки свою позицію.</div>
 </main>
@@ -123,13 +127,13 @@ const K=new URLSearchParams(location.search).get('k')||'';
 const n=(v,d=2)=>v==null||isNaN(v)?'-':Number(v).toLocaleString('uk-UA',{minimumFractionDigits:d,maximumFractionDigits:d});
 const usd=v=>v==null?'-':(v>=0?'+':'−')+'$'+n(Math.abs(v));
 const cls=(el,v)=>{el.classList.remove('up','down');if(v!=null)el.classList.add(v>=0?'up':'down')};
-const PF=['spot_qty','spot_cost','short_qty','short_entry','extra'],AF=['tp_usd','sl_usd','fund_usd'];
+const PF=['spot_qty','spot_cost','short_qty','short_entry','extra','fund_paid'],AF=['tp_usd','sl_usd','fund_usd'];
 const dirty={fp:false,fa:false};let last=null;
 const busy=id=>dirty[id]||$(id).contains(document.activeElement);
 const v=x=>x==null||x===''?'':String(x);
 function fillPos(p,force){
  if(!force&&busy('fp'))return;
- for(const f of PF)$(f).value=f==='extra'&&!p[f]?'':v(p[f]);
+ for(const f of PF)$(f).value=(f==='extra'||f==='fund_paid')&&!p[f]?'':(f==='fund_paid'?String(Math.round(p[f]*100)/100):v(p[f]));
  $('venue').value=p.venue||'elysium';dirty.fp=false;$('dirty_p').textContent='Будь-яке поле можна змінити і зберегти.';
 }
 function fillAlerts(p,force){if(!force&&busy('fa'))return;for(const f of AF)$(f).value=v(p[f]);$('pushover_key').value='';dirty.fa=false}
@@ -152,6 +156,8 @@ function draw(d,force){
  $('f_rate').textContent=l.fund_8h_pct!=null?`${l.fund_8h_pct>=0?'+':''}${n(l.fund_8h_pct,4)}% (${l.fund_8h_pct<0?'шорти платять':'шорти отримують'})`:'-';
  $('f_day').textContent=l.fund_day_usd!=null?(l.fund_day_usd>0?'платиш ':'отримуєш ')+'$'+n(Math.abs(l.fund_day_usd)):'-';
  $('f_day').className=l.fund_day_usd>0?'down':l.fund_day_usd<0?'up':'';
+ const fp=l.fund_paid!=null?l.fund_paid:(p.fund_paid||0),fn=l.fund_n!=null?l.fund_n:(p.fund_n||0);
+ $('f_paid').textContent=(fp>0?'−':fp<0?'+':'')+'$'+n(Math.abs(fp))+` (${fn} тік.)`;$('f_paid').className=fp>0?'down':fp<0?'up':'';
  $('f_next').textContent=l.fund_next?new Date(l.fund_next*1000).toLocaleTimeString('uk-UA',{hour:'2-digit',minute:'2-digit'}):'-';
  $('p_spread').textContent=l.entry_spread!=null?`${l.entry_spread>=0?'+':''}${n(l.entry_spread)}%`:'-';
  $('p_mis').textContent=l.mismatch!=null?`${l.mismatch>=0?'+':''}${n(l.mismatch)} KNTQ`:'-';

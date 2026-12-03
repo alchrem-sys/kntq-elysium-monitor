@@ -1,5 +1,6 @@
 """Hedge PnL calculator, per person (python3 test_hedge.py)."""
 import asyncio
+import time
 import os
 
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "x"); os.environ.setdefault("TELEGRAM_CHAT_ID", "1")
@@ -146,6 +147,26 @@ async def main():
     for _ in range(3):
         h._quoted.clear(); await h.round()
     assert any("стоп" in t for _, t in push.sent), push.sent
+    # funding: nothing in the PnL until a tick passes; then -rate * qty * mid per tick
+    h.core.bid = "0.271"
+    base = (await h.price(h.user("555")["pos"], BOOK))["pnl"]
+    assert h.user("555")["pos"].get("fund_paid", 0) == 0
+    st.update("hedge", fund_seen={"rate_h": -1e-4, "next": time.time()}, fund_tick=0)  # tick just passed
+    h._fund_at = 0; await h._funding()
+    q = h.user("555")["pos"]
+    mid = (0.270 + 0.272) / 2
+    assert abs(q["fund_paid"] - 1e-4 * 1000 * mid) < 1e-9 and q["fund_n"] == 1, q
+    assert abs((await h.price(q, BOOK))["pnl"] - (base - q["fund_paid"])) < 1e-9
+    h._fund_at = 0; await h._funding()                                   # same tick: not again
+    assert h.user("555")["pos"]["fund_n"] == 1
+    # manual correction / reset from the form
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:8765") as c:
+        r = await c.post("/api/position", params={"k": k2}, json={**{f: q[f] for f in H.POS_FIELDS},
+                                                                   "venue": "hl", "extra": 1, "fund_paid": "3,5"})
+        assert r.json()["pos"]["fund_paid"] == 3.5 and r.json()["live"]["fund_paid"] == 3.5
+        r = await c.post("/api/position", params={"k": k2}, json={**{f: q[f] for f in H.POS_FIELDS},
+                                                                   "venue": "hl", "fund_paid": ""})
+        assert r.json()["pos"]["fund_paid"] == 0 and r.json()["pos"]["fund_n"] == 0
     await h._runner.cleanup()
     print("ok")
 

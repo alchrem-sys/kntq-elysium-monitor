@@ -8,7 +8,13 @@ costs typed in by hand. Every ~8 s the bot prices closing it all right now:
 
     spot leg  = USDC from selling the KNTQ (Kyber HyperEVM, Kyber Elysium or HL spot bids) - USDC spent
     short leg = short qty * entry * (1 - taker) - cost of buying it back on Aftermath's asks * (1 + taker)
-    PnL       = spot leg + short leg - extra costs
+    PnL       = spot leg + short leg - funding already charged - extra costs
+
+Funding goes into the PnL only once Aftermath has actually charged it: at every funding tick
+(nextFundingTimestampMs passing) each short is charged -rate_h * short qty * mark, using the
+last rate estimate seen before the tick. The projected cost per day is shown on its own and
+never enters the PnL. The accrued sum is editable on the page (correct it, or 0 for a new
+position).
 
 Aftermath funding: the API's estimatedFundingRate is per hour (the site shows it x8 as "8h");
 negative means shorts pay. Cost per day for the short = -rate * 24 * short qty * mark.
@@ -155,9 +161,38 @@ class HedgeCalc:
             m = (r.json().get("marketDatas") or [{}])[0].get("market") or {}
             rate = float(m["estimatedFundingRate"])
             nxt = int(str(m.get("nextFundingTimestampMs", "0")).rstrip("n") or 0) / 1000
-            self.funding = {"rate_h": rate, "next": nxt, "ts": time.time()}
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             log.warning("Aftermath funding read failed: %s", exc)
+            return
+        prev = self.rec.get("fund_seen") or {}
+        tick = float(prev.get("next") or 0)
+        if tick and time.time() >= tick and tick > float(self.rec.get("fund_tick") or 0):
+            await self._accrue(tick, float(prev["rate_h"]))
+        self.funding = {"rate_h": rate, "next": nxt, "ts": time.time()}
+        self.store.update("hedge", fund_seen={"rate_h": rate, "next": nxt})
+
+    async def _accrue(self, tick: float, rate_h: float) -> None:
+        """A funding tick has passed: charge every open short what Aftermath just took."""
+        ob = await self.after.book()
+        mid = (float(ob["bids"][0]["price"]) + float(ob["asks"][0]["price"])) / 2 if ob else None
+        n = 0
+        for uid, u in self.users().items():
+            pos = dict(u.get("pos") or {})
+            try:
+                hq, entry = float(pos["short_qty"]), float(pos["short_entry"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if hq <= 0 or float(pos.get("fund_since") or 0) > tick:
+                continue
+            paid = -rate_h * hq * (mid or entry)         # > 0: the short paid
+            pos["fund_paid"] = round(float(pos.get("fund_paid") or 0) + paid, 6)
+            pos["fund_n"] = int(pos.get("fund_n") or 0) + 1
+            self.save_user(uid, pos=pos)
+            n += 1
+        self.store.update("hedge", fund_tick=tick)
+        await self.store.save_settings()
+        log.info("funding tick %s: rate %+.6f%%/h charged to %d short(s)",
+                 time.strftime("%H:%M", time.gmtime(tick)), rate_h * 100, n)
 
     async def price(self, pos: dict, ob: dict | None) -> dict | None:
         try:
@@ -169,6 +204,7 @@ class HedgeCalc:
         fee = AFTER_TAKER_PCT / 100.0
         venue = pos.get("venue") if pos.get("venue") in VENUES else DEFAULT_VENUE
         out: dict = {"ts": time.time(), "venue": VENUES[venue], "buy_px": cost / sq,
+                     "fund_paid": float(pos.get("fund_paid") or 0), "fund_n": int(pos.get("fund_n") or 0),
                      "entry_spread": (entry / (cost / sq) - 1) * 100, "mismatch": sq - hq}
         if ob:
             out.update(af_bid=float(ob["bids"][0]["price"]), af_ask=float(ob["asks"][0]["price"]))
@@ -186,7 +222,8 @@ class HedgeCalc:
         else:
             out["spot_err"] = f"нема котирування ({VENUES[venue]})"
         if "spot_pnl" in out and "short_pnl" in out:
-            pnl = out["spot_pnl"] + out["short_pnl"] - float(pos.get("extra") or 0)
+            paid = float(pos.get("fund_paid") or 0)
+            pnl = out["spot_pnl"] + out["short_pnl"] - paid - float(pos.get("extra") or 0)
             out.update(pnl=pnl, pnl_pct=pnl / cost * 100)
         f = self.funding
         if f:
@@ -201,6 +238,7 @@ class HedgeCalc:
         await self.serve()
         while not stop.is_set():
             try:
+                await self._funding()          # every 60 s regardless, so no tick is missed
                 await self.round()
             except Exception as exc:  # noqa: BLE001 - a bad round must not kill the loop
                 log.warning("hedge round failed: %s", exc)
@@ -365,10 +403,17 @@ class HedgeCalc:
             if any(v is None or v <= 0 for v in new.values()):
                 raise ValueError("position")
             new["extra"] = _num(b.get("extra")) or 0.0
+            fp = _num(b.get("fund_paid")) if "fund_paid" in b else None
         except (ValueError, TypeError, json.JSONDecodeError):
             return self._err("перевір цифри: кількість, USDC і ціна мають бути більше 0")
         new["venue"] = b.get("venue") if b.get("venue") in VENUES else DEFAULT_VENUE
         old = self.user(uid).get("pos") or {}
+        if any(old.get(f) in (None, "") for f in POS_FIELDS):      # a new position: funding from now
+            new.update(fund_since=time.time(), fund_paid=0.0, fund_n=0)
+        if "fund_paid" in b:
+            new["fund_paid"] = fp or 0.0
+            if not fp:
+                new.update(fund_n=0, fund_since=time.time())
         self.save_user(uid, pos={**old, **new}, alerts={})
         await self.store.save_settings()
         await self._reprice(uid)
