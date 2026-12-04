@@ -143,7 +143,7 @@ function draw(d,force){
  last=d;const p=d.pos||{},l=d.live||{};fillPos(p,force);fillAlerts(p,force);
  $('app').hidden=false;$('gate').hidden=true;
  const age=l.ts?Math.round(d.now-l.ts):null;
- $('stamp').textContent=(d.name?d.name+' · ':'')+(l.ts?`оновлено ${age} с тому · продаж через ${l.venue}`+(age>60?' · ⚠️ старе котирування':''):(p.spot_qty?'чекаю перше котирування…':'впиши свою позицію внизу'));
+ $('stamp').textContent=(d.name?d.name+' · ':'')+(l.ts?`оновлено ${age} с тому · продаж через ${l.venue}`+(age>60?' · ⚠️ старе котирування':'')+(l.book_note?' · ⚠️ '+l.book_note:''):(p.spot_qty?'чекаю перше котирування…':'впиши свою позицію внизу'));
  $('pnl').textContent=l.pnl!=null?usd(l.pnl):'-';cls($('pnl'),l.pnl);
  $('pnlpct').textContent=l.pnl!=null?`${l.pnl_pct>=0?'+':''}${n(l.pnl_pct)}% від ${n(p.spot_cost)} USDC · якщо закрити все зараз`:(l.spot_err||l.short_err||'PnL якщо закрити все зараз');
  $('s_in').textContent=p.spot_qty?`${n(p.spot_qty)} KNTQ по ${n(p.spot_cost/p.spot_qty,5)}`:'-';

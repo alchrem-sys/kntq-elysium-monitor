@@ -208,6 +208,9 @@ class HedgeCalc:
                      "entry_spread": (entry / (cost / sq) - 1) * 100, "mismatch": sq - hq}
         if ob:
             out.update(af_bid=float(ob["bids"][0]["price"]), af_ask=float(ob["asks"][0]["price"]))
+            if ob.get("asks_age"):
+                out["book_note"] = (f"ММ на Aftermath розсунув лімітки: закриття по останньому нормальному "
+                                    f"стакану {ob['asks_age'] / 60:.0f} хв тому")
             back = walk_qty(ob["asks"], hq)
             if back:
                 close = back[0] * (1 + fee)

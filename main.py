@@ -55,7 +55,7 @@ from hype import HypeScan
 from pin import SpreadPin
 from whales import WhaleWatch
 
-VERSION = "1.24.1"
+VERSION = "1.25.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -298,8 +298,7 @@ async def run() -> int:
         dex = DexScan(cfg, markets, store, tg, push, snapshot,
                       lambda: pin.size if pin.on else cfg.notional_usd, hype)
         pin.dex = dex
-        after = AfterScan(cfg, markets, http, store, tg, push, lambda: pin.size if pin.on else cfg.notional_usd)
-        pin.extra.append(after)
+        after = AfterScan(cfg, markets, http, store, tg, push, core)   # own pinned message since v1.25
         hedge = HedgeCalc(cfg, markets, core, after, store, tg, _push)
         hype.on_quote = pin.kick
         dex.on_quote = pin.kick
@@ -315,6 +314,8 @@ async def run() -> int:
             f"Спред KNTQ і HYPE з HL в Elysium, пули виходу більше не скануються\n\n"
             f"<code>/only 1</code> — алерт по спреду KNTQ (пуш раз на годину)\n"
             f"<code>/push after 5</code> — алерт: купівля KNTQ на Elysium (Kyber) + шорт Aftermath від 5%\n"
+            f"<code>/pinafter 500</code> — окремий закріп Elysium ⇄ Aftermath (in/out по $500) · <code>/pinafter off</code>\n"
+            f"<code>/in 8 25000</code> — твоя позиція (спред входу, KNTQ) для PnL EL / Bridge у закріпі · <code>/in off</code>\n"
             f"<code>/calc</code> — калькулятор PnL хеджа Elysium → Aftermath, кожен пише боту в особисті\n"
             f"<code>/pushover USER_KEY</code> — свій Pushover, краще в лс боту (кожен свій)\n"
             f"<code>/allow</code> у відповідь на повідомлення — дати доступ другу\n"

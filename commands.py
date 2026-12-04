@@ -17,7 +17,7 @@ from markets import Markets
 from base import BASE_RE, PINBASE_RE
 from bridgewatch import BRIDGE_RE
 from zerorpc import ZERORPC_RE
-from after import PUSH_AFTER_RE
+from after import IN_RE, PINAFTER_RE, PUSH_AFTER_RE
 from hedge import CALC_RE
 from dex import DEX_RE
 from hype import HYPE_RE, MAXPULL_RE
@@ -208,6 +208,14 @@ class CommandServer:
             log.info("cmd /calc from %s (%s)", uid, name)
             await self.hedge.command(uid, name, bool(m.group(1)),
                                      private=(msg.get("chat") or {}).get("type") == "private")
+        elif (m := PINAFTER_RE.match(text)) and self.after is not None:
+            if await gate():
+                changed = await self.after.pin_command(m.group(1))
+        elif (m := IN_RE.match(text)) and self.after is not None:
+            if m.group(1) is None and m.group(2) is None:
+                await self.after.in_command(m)
+            elif await gate():
+                changed = await self.after.in_command(m)
         elif (m := PUSH_AFTER_RE.match(text)) and self.after is not None:
             if m.group(1) is None:
                 await self.after.command(None)
